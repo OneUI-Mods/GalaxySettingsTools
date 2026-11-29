@@ -2,6 +2,7 @@ package dev.ryuya.galaxysettingstools
 
 import android.app.Application
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -52,6 +53,7 @@ class HookEntry : XposedModule() {
 
     private fun install(app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long) {
         check(app.packageName == SETTINGS && HostStartupGate.unlocked(app))
+        val info = app.packageManager.getPackageInfo(app.packageName, 0)
         val scope = SystemUiHookScope { log("SETTINGS_RETIRE ${it.javaClass.simpleName}") }
         val editor = DeveloperAnimationHooks()
         val startup = StockSettingsStartupHooks()
@@ -63,8 +65,8 @@ class HookEntry : XposedModule() {
         scope.onRetire(filter::close)
         try {
             SystemUiHookScopes.bind(scope) {
-                editor.install(app, loader)
-                startup.install(app, loader)
+                editor.install(app, loader, info.versionName)
+                startup.install(loader, info.longVersionCode)
                 sound.install(app, loader)
                 filter.install(loader)
             }
@@ -79,7 +81,16 @@ class HookEntry : XposedModule() {
         runtime = Runtime(loader, editor, startup, sound, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
-        runCatching { app.contentResolver.call(ConfigProvider.URI, "ready", null, null) }
+        // The manager's status does not need to start its provider during Settings' first frame.
+        main.post {
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                runCatching {
+                    app.contentResolver.call(ConfigProvider.URI, "ready", null,
+                        Bundle().apply { putInt(ConfigProvider.ACTIVE_VERSION, BuildConfig.VERSION_CODE) })
+                }
+            }, "SettingsToolsReady").start()
+        }
         log("SETTINGS_HOOKS_READY version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
     }
 

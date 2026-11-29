@@ -2,6 +2,7 @@ package dev.ryuya.galaxysettingstools
 
 import android.app.Activity
 import android.app.Application
+import io.github.libxposed.api.XposedInterface
 import android.app.Dialog
 import android.content.Context
 import android.content.DialogInterface
@@ -26,6 +27,8 @@ internal class NativeAppPlaybackList(
     private val strings = app.createPackageContext(BuildConfig.APPLICATION_ID, 0)
     private val modes = AppPlaybackModes(AppPlaybackOps(app))
     private val adapters = WeakHashMap<Any, Unit>()
+    private val hooks = mutableListOf<ModernHook.Handle>()
+    private var lifecycle: Application.ActivityLifecycleCallbacks? = null
     private val preferences = app.getSharedPreferences(
         "dev.ryuya.oneuihometweaks.audio_list", Context.MODE_PRIVATE,
     )
@@ -34,7 +37,7 @@ internal class NativeAppPlaybackList(
 
     fun install(loader: ClassLoader) {
         val screen = loader.loadClass("com.android.settings.applications.manageapplications.ManageApplications")
-        val adapter = loader.loadClass(screen.name + "\$ApplicationsAdapter")
+        val adapter = loader.loadClass(ADAPTER)
         val filterConfirm = loader.loadClass(adapter.name + "\$6")
         val holder = loader.loadClass("com.android.settings.applications.manageapplications.ApplicationViewHolder")
         val viewHolder = loader.loadClass("androidx.recyclerview.widget.RecyclerView\$ViewHolder")
@@ -91,16 +94,16 @@ internal class NativeAppPlaybackList(
         val confirm = filterConfirm.method("onClick", DialogInterface::class.java, Int::class.javaPrimitiveType!!)
         val rowClick = screen.method("onClick", View::class.java)
 
-        ModernHook.aroundMethod(getTitle) { chain ->
+        around(getTitle) { chain ->
             val intent = chain.args[0] as Intent
             if (isAudioIntent(intent)) 0 else chain.proceed()
         }
-        ModernHook.aroundMethod(getFragments) { chain ->
+        around(getFragments) { chain ->
             val result = chain.proceed()
-            if (!marked(chain.thisObject)) return@aroundMethod result
+            if (!marked(chain.thisObject)) return@around result
             val original = result as Array<*>
             val included = original.filter { item -> (arguments.invoke(item) as? Bundle)?.getInt("profile") != 4 }
-            if (included.size == original.size || included.isEmpty()) return@aroundMethod result
+            if (included.size == original.size || included.isEmpty()) return@around result
             java.lang.reflect.Array.newInstance(fragment, included.size).also { kept ->
                 included.forEachIndexed { index, item -> java.lang.reflect.Array.set(kept, index, item) }
             }
@@ -134,7 +137,7 @@ internal class NativeAppPlaybackList(
             showPref.setBoolean(hostAdapter, false)
             adapters[hostAdapter] = Unit
         }
-        ModernHook.aroundMethod(setPrefVisible) { chain ->
+        around(setPrefVisible) { chain ->
             if (markedAdapter(chain.thisObject)) chain.proceed(arrayOf(false)) else chain.proceed()
         }
         after(createHolder) { call ->
@@ -158,8 +161,8 @@ internal class NativeAppPlaybackList(
             button.isFocusable = true
             modes.bind(button, application, name, strings)
         }
-        ModernHook.aroundMethod(rowClick) { chain ->
-            if (!marked(chain.thisObject)) return@aroundMethod chain.proceed()
+        around(rowClick) { chain ->
+            if (!marked(chain.thisObject)) return@around chain.proceed()
             val row = chain.args[0] as View
             val button = sequenceOf(
                 row.findViewById<CompoundButton>(android.R.id.switch_widget),
@@ -177,8 +180,8 @@ internal class NativeAppPlaybackList(
                 if (item.itemId != searchId && item.itemId != filterId) item.isVisible = false
             }
         }
-        ModernHook.aroundMethod(menuClick) { chain ->
-            if (!marked(chain.thisObject)) return@aroundMethod chain.proceed()
+        around(menuClick) { chain ->
+            if (!marked(chain.thisObject)) return@around chain.proceed()
             when ((chain.args[0] as MenuItem).itemId) {
                 searchId -> chain.proceed()
                 filterId -> {
@@ -188,7 +191,7 @@ internal class NativeAppPlaybackList(
                 else -> true
             }
         }
-        ModernHook.aroundMethod(dialogView) { chain ->
+        around(dialogView) { chain ->
             if (applyingFilterMenu.get() == true) {
                 val view = chain.args[0] as View
                 if (view.findViewById<View>(ids.getValue("group_filter")) != null) {
@@ -233,7 +236,7 @@ internal class NativeAppPlaybackList(
             override fun onActivityDestroyed(activity: Activity) = Unit
         }
         app.registerActivityLifecycleCallbacks(lifecycle)
-        ModernHook.onGenerationRetired { app.unregisterActivityLifecycleCallbacks(lifecycle) }
+        this.lifecycle = lifecycle
     }
 
     fun readyForHotReload(): Boolean =
@@ -246,6 +249,10 @@ internal class NativeAppPlaybackList(
     }
 
     fun close() {
+        hooks.asReversed().forEach(ModernHook.Handle::unhook)
+        hooks.clear()
+        lifecycle?.let(app::unregisterActivityLifecycleCallbacks)
+        lifecycle = null
         modes.close()
         adapters.clear()
         resumeAdapter = null
@@ -257,14 +264,20 @@ internal class NativeAppPlaybackList(
 
     private fun Class<*>.field(name: String) = getDeclaredField(name).apply { isAccessible = true }
 
-    private fun after(method: Method, action: (ModernHook.Param) -> Unit) =
-        ModernHook.hookMethod(method, object : ModernHook.Callback() {
+    private fun around(method: Method, action: (XposedInterface.Chain) -> Any?) {
+        hooks += ModernHook.aroundMethod(method, ModernHook.Around(action))
+    }
+
+    private fun after(method: Method, action: (ModernHook.Param) -> Unit) {
+        hooks += ModernHook.hookMethod(method, object : ModernHook.Callback() {
             override fun afterHookedMethod(param: ModernHook.Param) {
                 if (!param.hasThrowable()) action(param)
             }
         })
+    }
 
     companion object {
+        const val ADAPTER = "com.android.settings.applications.manageapplications.ManageApplications\$ApplicationsAdapter"
         const val PROFILE_FRAGMENT = "com.android.settings.dashboard.profileselector.ProfileSelectManageApplications"
         const val SHOW_FRAGMENT = ":settings:show_fragment"
         const val KEY = "oneui_mods_app_playback"

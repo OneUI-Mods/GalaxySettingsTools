@@ -33,26 +33,45 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
     private val modes = LruCache<Key, Int>(256)
     private val writing = mutableSetOf<Key>()
     private var readPending = false
+    private var readAgain = false
+    private var rendering = false
     private var closed = false
     private var refreshEpoch = 0
 
     private val attachment = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(view: View) = scheduleRead()
+        override fun onViewAttachedToWindow(view: View) {
+            rows[view]?.let(::scheduleIfMissing)
+        }
         override fun onViewDetachedFromWindow(view: View) = Unit
     }
 
     fun bind(button: CompoundButton, info: ApplicationInfo, label: CharSequence, strings: Context) {
-        if (!rows.containsKey(button)) button.addOnAttachStateChangeListener(attachment)
-        val row = Row(info, label, strings)
+        val previous = rows[button]
+        if (previous == null) {
+            button.addOnAttachStateChangeListener(attachment)
+            button.setOnCheckedChangeListener { view, checked ->
+                if (!rendering) rows[view]?.let { change(view, it, checked) }
+            }
+        }
+        val row = previous?.takeIf { it.info === info && it.label == label } ?: Row(info, label, strings)
         rows[button] = row
         render(button, row)
-        if (button.isAttachedToWindow) scheduleRead()
+        if (button.isAttachedToWindow) scheduleIfMissing(row)
+    }
+
+    private fun scheduleIfMissing(row: Row) {
+        if (row.key !in writing && modes.get(row.key) == null) scheduleRead()
     }
 
     private fun scheduleRead() {
-        if (closed || readPending) return
+        if (closed) return
+        if (readPending) {
+            readAgain = true
+            return
+        }
         readPending = true
         main.post {
+            readAgain = false
             val batch = rows.entries.asSequence().filter { (button, row) ->
                 button.isAttachedToWindow && row.key !in writing && modes.get(row.key) == null
             }.map { it.value }.distinctBy(Row::key).toList()
@@ -70,7 +89,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
                         loaded.forEach { (key, mode) -> if (key !in writing) modes.put(key, mode) }
                         rows.forEach { (button, row) -> if (row.key in loaded) render(button, row) }
                     }
-                    scheduleRead()
+                    if (readAgain || epoch != refreshEpoch) scheduleRead()
                 }
             }
         }
@@ -85,9 +104,8 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
 
     private fun render(button: CompoundButton, row: Row) {
         val mode = modes.get(row.key)
-        button.setOnCheckedChangeListener(null)
-        button.contentDescription = row.label
-        button.stateDescription = row.strings.getText(when (mode) {
+        if (button.contentDescription != row.label) button.contentDescription = row.label
+        val description = row.strings.getText(when (mode) {
             AppOpsManager.MODE_ALLOWED -> R.string.app_playback_allow
             AppOpsManager.MODE_IGNORED, AppOpsManager.MODE_ERRORED -> R.string.app_playback_mute
             AppOpsManager.MODE_DEFAULT -> R.string.app_playback_default
@@ -96,9 +114,13 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
             null -> R.string.app_playback_loading
             else -> R.string.app_playback_unknown
         })
-        button.isChecked = mode == AppOpsManager.MODE_ALLOWED
+        if (button.stateDescription != description) button.stateDescription = description
+        val checked = mode == AppOpsManager.MODE_ALLOWED
+        if (button.isChecked != checked) {
+            rendering = true
+            try { button.isChecked = checked } finally { rendering = false }
+        }
         button.isEnabled = mode != null && mode != UNAVAILABLE && row.key !in writing
-        button.setOnCheckedChangeListener { _, checked -> change(button, row, checked) }
     }
 
     private fun change(button: CompoundButton, row: Row, checked: Boolean) {

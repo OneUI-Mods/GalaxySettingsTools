@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.Process
+import android.provider.Settings
 
 /** No host API accepts package names, AppOps values, or other privileged requests. */
 class ConfigProvider : ContentProvider() {
@@ -23,16 +24,21 @@ class ConfigProvider : ContentProvider() {
                 putBoolean("configured", prefs.contains(ANIMATION))
             }
             "migrate" -> {
-                if (host && !prefs.contains(ANIMATION)) {
-                    prefs.edit().putBoolean(ANIMATION, extras?.getBoolean("enabled", true) ?: true).apply()
+                val fallback = extras?.getBoolean("enabled", true) ?: true
+                val selected = synchronized(animationLock) {
+                    if (host && !prefs.contains(ANIMATION)) prefs.edit().putBoolean(ANIMATION, fallback).apply()
+                    prefs.getBoolean(ANIMATION, fallback)
                 }
-                Bundle.EMPTY
+                Bundle().apply { putBoolean("enabled", selected) }
             }
             "ready" -> {
-                if (host) prefs.edit().putInt("active_version", BuildConfig.VERSION_CODE)
-                    .putInt("boot", android.provider.Settings.Global.getInt(
-                        requireNotNull(context).contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1,
-                    )).apply()
+                if (host && extras?.getInt(ACTIVE_VERSION) == BuildConfig.VERSION_CODE) {
+                    val count = bootCount(requireNotNull(context))
+                    if (count >= 0 && (prefs.getInt(ACTIVE_VERSION, 0) != BuildConfig.VERSION_CODE ||
+                            prefs.getInt(BOOT, -1) != count)) {
+                        prefs.edit().putInt(ACTIVE_VERSION, BuildConfig.VERSION_CODE).putInt(BOOT, count).apply()
+                    }
+                }
                 Bundle.EMPTY
             }
             else -> null
@@ -49,6 +55,29 @@ class ConfigProvider : ContentProvider() {
         val URI: Uri = Uri.parse("content://dev.ryuya.galaxysettingstools.config/settings")
         const val PREFS = "settings_tools"
         const val ANIMATION = "animation_editor"
+        const val ACTIVE_VERSION = "active_version"
+        const val BOOT = "boot"
+        private val animationLock = Any()
+        @Volatile private var knownBoot = -1
+
+        fun bootCount(context: Context): Int {
+            val cached = knownBoot
+            if (cached >= 0) return cached
+            return Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+                .also { if (it >= 0) knownBoot = it }
+        }
+
+        fun saveAnimation(context: Context, enabled: Boolean) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val changed = synchronized(animationLock) {
+                if (prefs.contains(ANIMATION) && prefs.getBoolean(ANIMATION, true) == enabled) false
+                else {
+                    prefs.edit().putBoolean(ANIMATION, enabled).apply()
+                    true
+                }
+            }
+            if (changed) context.contentResolver.notifyChange(URI, null)
+        }
         private val OLD = Uri.parse("content://dev.ryuya.oneuihometweaks.config/modes")
 
         fun animationEnabled(context: Context): Boolean {
@@ -57,12 +86,15 @@ class ConfigProvider : ContentProvider() {
             if (reply.getBoolean("configured")) return reply.getBoolean("enabled")
             val migrated = runCatching {
                 resolver.query(OLD, null, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getInt(cursor.getColumnIndexOrThrow("enabled")) != 0 &&
-                        cursor.getInt(cursor.getColumnIndexOrThrow("settings_enabled")) != 0 else null
+                    val editor = cursor.getColumnIndex("settings_enabled")
+                    if (editor < 0 || !cursor.moveToFirst()) null else {
+                        val master = cursor.getColumnIndex("enabled")
+                        cursor.getInt(editor) != 0 && (master < 0 || cursor.getInt(master) != 0)
+                    }
                 }
             }.getOrNull() ?: return reply.getBoolean("enabled", true)
-            resolver.call(URI, "migrate", null, Bundle().apply { putBoolean("enabled", migrated) })
-            return migrated
+            return resolver.call(URI, "migrate", null, Bundle().apply { putBoolean("enabled", migrated) })
+                ?.getBoolean("enabled", migrated) ?: migrated
         }
     }
 }

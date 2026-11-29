@@ -13,7 +13,6 @@ import java.io.IOException
 import java.util.Properties
 import kotlin.jvm.JvmStatic
 import kotlin.jvm.Synchronized
-import kotlin.math.log
 import kotlin.math.max
 
 /* Host-private persistent startup protection; never touches system partitions. */
@@ -47,7 +46,7 @@ class CrashGuard private constructor(context: Context, fileName: String) {
         var out: FileOutputStream? = null
         try {
             out = file.startWrite()
-            state.store(out, "One UI Home Tweaks startup protection")
+            state.store(out, "Galaxy Settings Tools startup protection")
             file.finishWrite(out)
         } catch (e: IOException) {
             if (out != null) file.failWrite(out)
@@ -57,25 +56,12 @@ class CrashGuard private constructor(context: Context, fileName: String) {
 
     companion object {
         const val FILE: String = "dev.ryuya.galaxysettingstools.guard"
-        private const val SYSTEM_UI_PREFIX = "com.android.systemui:"
-        private val appearanceHelpers = setOf("edgelighting", "screenshot", "fgservices", "multiwindowui")
-
-        internal fun isSystemUiAppearanceHelper(process: String?): Boolean =
-            process?.startsWith(SYSTEM_UI_PREFIX) == true && process.removePrefix(SYSTEM_UI_PREFIX) in appearanceHelpers
-
-        internal fun systemUiFiles() = listOf(FILE) + appearanceHelpers.map { "$FILE.$it" }
-
         @JvmStatic
         @Throws(Exception::class)
         fun enter(context: Context): CrashGuard = enter(context, context.packageName, FILE)
 
         internal fun resume(context: Context): CrashGuard = CrashGuard(context, FILE).also { guard ->
             guard.file.openRead().use(guard.state::load)
-        }
-
-        internal fun enterSystemUiAppearanceHelper(context: Context, process: String): CrashGuard {
-            require(isSystemUiAppearanceHelper(process))
-            return enter(context, process, "$FILE.${process.removePrefix(SYSTEM_UI_PREFIX)}")
         }
 
         private fun enter(context: Context, processName: String, fileName: String): CrashGuard {

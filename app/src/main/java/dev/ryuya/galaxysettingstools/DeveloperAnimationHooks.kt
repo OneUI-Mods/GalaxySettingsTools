@@ -8,7 +8,6 @@ import android.database.ContentObserver
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import dev.ryuya.galaxysettingstools.compat.DexSymbols
 import dev.ryuya.galaxysettingstools.compat.compatibleDeclaredField
@@ -24,7 +23,6 @@ import java.util.WeakHashMap
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.abs
-import kotlin.math.log
 
 /* Reviewed Settings 17 contract; Android 16 hosts retain their existing independent behavior. */
 class DeveloperAnimationHooks {
@@ -37,7 +35,6 @@ class DeveloperAnimationHooks {
     private var waitingForConfig = false
     private var failed: Boolean = false
     private var dialog: AnimationScaleDialog? = null
-    private var configThread: HandlerThread? = null
     private var configObserver: ContentObserver? = null
     private var activityCallbacks: ActivityLifecycleCallbacks? = null
 
@@ -67,25 +64,18 @@ class DeveloperAnimationHooks {
                 .onFailure { HookEntry.log("ANIMATION_EDITOR_RETIRE $it") }
         }
         activityCallbacks?.let { (context as Application).unregisterActivityLifecycleCallbacks(it) }
-        configThread?.quitSafely()
         bindings.clear()
         hooks.clear()
     }
 
-    fun install(context: Application, loader: ClassLoader?): Boolean {
+    fun install(context: Application, loader: ClassLoader?, settingsVersion: String?): Boolean {
         this.context = context
         try {
-            if (
-                Build.VERSION.SDK_INT != 37 ||
-                    (HookEntry.SUPPORTED_BUILD != Build.DISPLAY) ||
-                    ("17" !=
-                        context
-                            .getPackageManager()
-                            .getPackageInfo(context.getPackageName(), 0)
-                            .versionName)
-            )
+            if (Build.VERSION.SDK_INT != 37 || HookEntry.SUPPORTED_BUILD != Build.DISPLAY || settingsVersion != "17") {
                 throw UnsupportedOperationException("Unreviewed Settings contract")
+            }
             val preference = DexSymbols.findClass("androidx.preference.Preference", false, loader)
+            val access = PreferenceAccess(preference)
             val dialogPreference =
                 DexSymbols.findClass("androidx.preference.DialogPreference", false, loader)
             for (i in DeveloperAnimationHooks.CONTROLLERS!!.indices) {
@@ -117,24 +107,13 @@ class DeveloperAnimationHooks {
                             override fun afterHookedMethod(call: ModernHook.Param) {
                                 if (failed || call.hasThrowable()) return
                                 try {
-                                    val item = selected!!.get(call.thisObject)
-                                    if (
-                                        item == null ||
-                                            DeveloperAnimationHooks.KEYS!![index] !=
-                                                preference.compatibleMethod("getKey").invoke(item)
-                                    )
-                                        return
-                                    val binding =
-                                        DeveloperAnimationHooks.Binding(
-                                            item,
-                                            call.thisObject,
-                                            index,
-                                            manager!!,
-                                            read,
-                                            changed,
-                                            update,
-                                        )
-                                    bindings.put(item, binding)
+                                    val owner = call.thisObject ?: return
+                                    val item = selected!!.get(owner) ?: return
+                                    if (DeveloperAnimationHooks.KEYS!![index] != access.key.invoke(item)) return
+                                    if (configObserver == null) startConfig(context)
+                                    val binding = bindings[item]?.takeIf { it.controller.get() === owner }
+                                        ?: Binding(item, owner, index, manager!!, read, changed, update, access)
+                                            .also { bindings[item] = it }
                                     if (enabled) binding.summary()
                                 } catch (error: Exception) {
                                     fail(error)
@@ -151,23 +130,18 @@ class DeveloperAnimationHooks {
                     "onClick",
                     object : ModernHook.Callback() {
                         override fun beforeHookedMethod(call: ModernHook.Param) {
-                            val binding = bindings.get(call.thisObject)
-                            if (!enabled || failed || binding == null) return
+                            if (!enabled || failed) return
+                            val binding = bindings[call.thisObject] ?: return
                             try {
                                 if (dialog != null && dialog!!.showing()) {
                                     call.setResult(null)
                                     return
                                 }
-                                val host: Context? =
-                                    preference
-                                        .compatibleMethod("getContext")
-                                        .invoke(call.thisObject) as Context?
-                                val title: CharSequence? =
-                                    preference.compatibleMethod("getTitle").invoke(call.thisObject)
-                                        as CharSequence?
+                                val host = access.context.invoke(call.thisObject) as Context
+                                val title = access.title.invoke(call.thisObject) as? CharSequence
                                 dialog =
                                     AnimationScaleDialog(
-                                        host!!,
+                                        host,
                                         title,
                                         binding.value(),
                                         AnimationScaleDialog.Save { value: String? ->
@@ -183,47 +157,34 @@ class DeveloperAnimationHooks {
                     },
                 )
             )
-            readConfig()
-            val callbacks = object : ActivityLifecycleCallbacks {
-                    override fun onActivityCreated(activity: Activity, state: Bundle?) {}
-
-                    override fun onActivityStarted(activity: Activity) {}
-
-                    override fun onActivityResumed(activity: Activity) {
-                        if (waitingForConfig) readConfig()
-                    }
-
-                    override fun onActivityPaused(activity: Activity) {}
-
-                    override fun onActivityStopped(activity: Activity) {
-                        closeDialog()
-                    }
-
-                    override fun onActivitySaveInstanceState(
-                        activity: Activity,
-                        state: Bundle,
-                    ) {}
-
-                    override fun onActivityDestroyed(activity: Activity) {}
-            }
-            context.registerActivityLifecycleCallbacks(callbacks)
-            activityCallbacks = callbacks
-            val worker = HandlerThread("OneUiSettingsConfig")
-            worker.start()
-            configThread = worker
-            val observer = object : ContentObserver(Handler(worker.looper)) {
-                override fun onChange(self: Boolean) {
-                    main.post { readConfig() }
-                }
-            }
-            context.contentResolver.registerContentObserver(ConfigProvider.URI!!, false, observer)
-            configObserver = observer
             HookEntry.log("ANIMATION_EDITOR_READY sdk=37")
             return !failed
         } catch (error: Exception) {
             fail(error)
             return false
         }
+    }
+
+    private fun startConfig(context: Application) {
+        val callbacks = object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) {
+                if (waitingForConfig) readConfig()
+            }
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = closeDialog()
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        context.registerActivityLifecycleCallbacks(callbacks)
+        activityCallbacks = callbacks
+        val observer = object : ContentObserver(main) {
+            override fun onChange(self: Boolean) = readConfig()
+        }
+        context.contentResolver.registerContentObserver(ConfigProvider.URI, false, observer)
+        configObserver = observer
+        readConfig()
     }
 
     private fun closeDialog() {
@@ -247,12 +208,18 @@ class DeveloperAnimationHooks {
             HookEntry.log("ANIMATION_EDITOR_CONFIG_UNAVAILABLE $error")
             return
         }
+        val changed = enabled != selected
+        val recovering = waitingForConfig
         waitingForConfig = false
         try {
             enabled = selected
             if (!enabled) closeDialog()
-            bindings.values.toList().forEach { it?.refresh() }
-            HostStatus.report(host, if (enabled) "ACTIVE" else "OFF", "Developer animation scale editor")
+            if (changed || recovering) {
+                bindings.values.toList().forEach { binding ->
+                    if (enabled) binding?.summary() else binding?.refresh()
+                }
+                HostStatus.report(host, if (enabled) "ACTIVE" else "OFF", "Developer animation scale editor")
+            }
         } catch (error: Exception) {
             fail(error)
         }
@@ -274,6 +241,14 @@ class DeveloperAnimationHooks {
         HookEntry.log("ANIMATION_EDITOR_DISABLED " + error)
     }
 
+    private class PreferenceAccess(type: Class<*>) {
+        val key = type.compatibleMethod("getKey")
+        val context = type.compatibleMethod("getContext")
+        val title = type.compatibleMethod("getTitle")
+        val setSummary = type.compatibleMethod("setSummary", CharSequence::class.java)
+        val isEnabled = type.compatibleMethod("isEnabled")
+    }
+
     private class Binding(
         preference: Any?,
         controller: Any?,
@@ -282,6 +257,7 @@ class DeveloperAnimationHooks {
         read: Method,
         changed: Method,
         update: Method,
+        private val access: PreferenceAccess,
     ) {
         @JvmField val preference: WeakReference<Any?>
         @JvmField val controller: WeakReference<Any?>
@@ -312,16 +288,13 @@ class DeveloperAnimationHooks {
         fun summary() {
             val item = preference.get()
             if (item == null) return
-            val context: Context? =
-                item.javaClass.compatibleMethod("getContext").invoke(item) as Context?
+            val context = access.context.invoke(item) as Context
             val summary: String =
                 (AnimationScaleValue.format(
                     AnimationScaleValue.ticks(value()),
-                    context!!.getResources().getConfiguration().getLocales().get(0),
+                    context.resources.configuration.locales[0],
                 ) + "×")
-            item.javaClass
-                .compatibleMethod("setSummary", CharSequence::class.java)
-                .invoke(item, summary)
+            access.setSummary.invoke(item, summary)
         }
 
         @Throws(Exception::class)
@@ -335,7 +308,7 @@ class DeveloperAnimationHooks {
             val owner = controller.get()
             val item = preference.get()
             check(!(owner == null || item == null)) { "Settings closed" }
-            check(JavaBoolean.TRUE == item.javaClass.compatibleMethod("isEnabled").invoke(item)) {
+            check(JavaBoolean.TRUE == access.isEnabled.invoke(item)) {
                 "Preference disabled"
             }
             check(JavaBoolean.TRUE == changed.invoke(owner, item, value)) {
