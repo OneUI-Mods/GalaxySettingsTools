@@ -12,12 +12,12 @@
   <string name="animation_scale_failed">保存できませんでした。もう一度お試しください。</string>
     <string name="app_playback_title">アプリごとの音声再生</string>
     <string name="app_playback_summary">アプリごとに音声再生を許可またはミュートします</string>
-    <string name="app_playback_empty">該当するアプリはありません</string>
     <string name="app_playback_allow">許可</string>
     <string name="app_playback_mute">ミュート</string>
     <string name="app_playback_default">デフォルト</string>
     <string name="app_playback_foreground">使用中のみ</string>
     <string name="app_playback_unknown">不明</string>
+    <string name="app_playback_loading">読み込み中…</string>
     <string name="app_playback_failed">音声再生の設定を読み込み、または変更できませんでした。</string>
   <string name="open_sound">サウンドとバイブを開く</string>
   <string name="module_note">Vectorでこのモジュールを「設定」に有効にしてください。</string>

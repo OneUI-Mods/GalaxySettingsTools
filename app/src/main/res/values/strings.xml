@@ -12,12 +12,12 @@
   <string name="animation_scale_failed">Could not save. Please try again.</string>
     <string name="app_playback_title">App audio playback</string>
     <string name="app_playback_summary">Allow or mute playback for individual apps</string>
-    <string name="app_playback_empty">No matching apps</string>
     <string name="app_playback_allow">Allow</string>
     <string name="app_playback_mute">Mute</string>
     <string name="app_playback_default">Default</string>
     <string name="app_playback_foreground">Foreground only</string>
     <string name="app_playback_unknown">Unknown</string>
+    <string name="app_playback_loading">Loading…</string>
     <string name="app_playback_failed">Could not update or read app audio playback.</string>
   <string name="app_name" translatable="false">Galaxy Settings Tools</string>
   <string name="open_sound">Open Sound and vibration</string>

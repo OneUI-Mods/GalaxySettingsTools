@@ -12,12 +12,12 @@
   <string name="animation_scale_failed">无法保存，请重试。</string>
     <string name="app_playback_title">应用音频播放</string>
     <string name="app_playback_summary">允许或静音各应用的音频播放</string>
-    <string name="app_playback_empty">没有匹配的应用</string>
     <string name="app_playback_allow">允许</string>
     <string name="app_playback_mute">静音</string>
     <string name="app_playback_default">默认</string>
     <string name="app_playback_foreground">仅限前台</string>
     <string name="app_playback_unknown">未知</string>
+    <string name="app_playback_loading">正在载入…</string>
     <string name="app_playback_failed">无法读取或更改应用的音频播放设置。</string>
   <string name="open_sound">打开声音和振动</string>
   <string name="module_note">请在 Vector 中为设置应用启用此模块。</string>
