@@ -1,7 +1,6 @@
 package dev.ryuya.galaxysettingstools
 
 import android.annotation.SuppressLint
-import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.SurfaceControl
@@ -12,13 +11,10 @@ internal class NightModeTransitionHooks private constructor() {
 
     private val pending = AtomicReference<NightChange>()
 
-    fun configurationChanged(previous: Configuration, current: Configuration) {
-        val changes = previous.diff(current)
+    fun configurationChanged(changes: Int, nightUiMode: Int) {
         if (changes == 0) return
-        val switchedNightMode = changes == ActivityInfo.CONFIG_UI_MODE &&
-            previous.uiMode xor current.uiMode == Configuration.UI_MODE_NIGHT_MASK
         pending.set(
-            if (switchedNightMode) NightChange(current.uiMode, SystemClock.uptimeMillis() + 800L) else null
+            if (nightUiMode != 0) NightChange(nightUiMode, SystemClock.uptimeMillis() + 800L) else null
         )
     }
 
@@ -107,7 +103,7 @@ internal class NightModeTransitionHooks private constructor() {
         // WindowManager.TRANSIT_CHANGE and TransitionInfo.FLAG_IS_DISPLAY on the supported build.
         private const val TRANSIT_CHANGE = 6
         private const val FLAG_IS_DISPLAY = 32
-        private const val MAX_THEME_SCALE = 0.5f
+        private const val MAX_THEME_SCALE = 0.25f
 
         fun install(loader: ClassLoader): NightModeTransitionHooks? = runCatching {
             NightModeTransitionHooks().apply { hook(loader) }

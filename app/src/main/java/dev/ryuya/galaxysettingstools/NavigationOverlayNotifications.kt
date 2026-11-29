@@ -2,6 +2,7 @@ package dev.ryuya.galaxysettingstools
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Looper
 import java.util.WeakHashMap
@@ -21,6 +22,8 @@ internal object NavigationOverlayNotifications {
         val previousPaths = WeakHashMap<Any, List<String>>()
         val fragments = NavigationFragmentReload.install(loader)
         val nightMode = NightModeTransitionHooks.install(loader)
+        val nightNotifications = NightModeNotificationHooks.install(loader)
+        val nightVolume = NightModeVolumePanelHooks.install(app, loader)
         val main = Looper.getMainLooper()
         var navigationOnly = false
 
@@ -30,11 +33,16 @@ internal object NavigationOverlayNotifications {
             if (owner == null || next == null || Looper.myLooper() !== main) return@aroundMethod chain.proceed()
             val previousNavigationConfig = runCatching {
                 val last = lastConfig.get(owner) as Configuration
-                nightMode?.configurationChanged(last, next)
+                val change = last.diff(next)
+                val nightUiMode = if (change == ActivityInfo.CONFIG_UI_MODE &&
+                    (last.uiMode xor next.uiMode) == Configuration.UI_MODE_NIGHT_MASK
+                ) next.uiMode else 0
+                nightMode?.configurationChanged(change, nightUiMode)
+                nightNotifications?.configurationChanged(change, nightUiMode)
+                nightVolume?.configurationChanged(change, nightUiMode)
                 val old = previousPaths[owner] ?: initialPaths
                 val current = assets.paths(context.get(owner) as Context)
                 previousPaths[owner] = current
-                val change = last.diff(next)
                 val overlaysOnly = NavigationOverlayAssets.changedOnlyNavigation(old, current)
                 if (NavigationOverlayAssets.isNavigationThemeOnly(change) && overlaysOnly) {
                     last
