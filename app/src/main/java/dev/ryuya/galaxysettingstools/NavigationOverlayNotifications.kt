@@ -19,6 +19,7 @@ internal object NavigationOverlayNotifications {
         val assets = NavigationOverlayAssets(loader)
         val initialPaths = assets.paths(app)
         val previousPaths = WeakHashMap<Any, List<String>>()
+        val fragments = NavigationFragmentReload.install(loader)
         val main = Looper.getMainLooper()
         var navigationOnly = false
 
@@ -26,7 +27,7 @@ internal object NavigationOverlayNotifications {
             val owner = chain.thisObject
             val next = chain.args[0] as? Configuration
             if (owner == null || next == null || Looper.myLooper() !== main) return@aroundMethod chain.proceed()
-            val skipReinflate = runCatching {
+            val previousNavigationConfig = runCatching {
                 val old = previousPaths[owner] ?: initialPaths
                 val current = assets.paths(context.get(owner) as Context)
                 previousPaths[owner] = current
@@ -34,17 +35,18 @@ internal object NavigationOverlayNotifications {
                 val change = last.diff(next)
                 val overlaysOnly = NavigationOverlayAssets.changedOnlyNavigation(old, current)
                 if (NavigationOverlayAssets.isNavigationThemeOnly(change) && overlaysOnly) {
-                    true
+                    last
                 } else {
                     if (old != current && change and NavigationOverlayAssets.CONFIG_ASSETS_PATHS != 0) {
                         HookEntry.log("NAVIGATION_THEME_STOCK change=0x" +
                             change.toUInt().toString(16) + " navigationAssetsOnly=" + overlaysOnly)
                     }
-                    false
+                    null
                 }
-            }.getOrDefault(false)
+            }.getOrNull()
+            fragments?.configurationChanged(previousNavigationConfig, next)
             val outer = navigationOnly
-            navigationOnly = skipReinflate
+            navigationOnly = previousNavigationConfig != null
             try {
                 chain.proceed()
             } finally {
