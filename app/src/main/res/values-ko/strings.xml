@@ -1,0 +1,26 @@
+<resources>
+  <string name="scope_settings">개발자 애니메이션 배율</string>
+  <string name="animation_scale_note">개발자 옵션의 애니메이션 배율 3개를 0.01 단위로 설정합니다. Vector 대상에 설정을 추가한 뒤 설정 앱을 다시 여세요. Android 17 / One UI 9 BZI9를 지원합니다. 끄면 저장된 배율을 유지하고 기본 선택 화면으로 돌아갑니다.</string>
+  <string name="open_developer_options">개발자 옵션 열기</string>
+  <string name="animation_scale_hint">0.00~10.00배를 0.01 단위로 설정합니다. 작을수록 빠르며 0은 애니메이션을 끕니다. 저장 후 적용됩니다.</string>
+  <string name="animation_scale_decrease">0.01 줄이기</string>
+  <string name="animation_scale_increase">0.01 늘리기</string>
+  <string name="animation_scale_value">애니메이션 배율</string>
+  <string name="animation_scale_save">저장</string>
+  <string name="animation_scale_default">기본값</string>
+  <string name="animation_scale_invalid">0.00~10.00을 소수점 둘째 자리까지 입력하세요.</string>
+  <string name="animation_scale_failed">저장하지 못했습니다. 다시 시도하세요.</string>
+    <string name="app_playback_title">앱별 오디오 재생</string>
+    <string name="app_playback_summary">앱별로 오디오 재생을 허용하거나 음소거합니다</string>
+    <string name="app_playback_empty">일치하는 앱 없음</string>
+    <string name="app_playback_allow">허용</string>
+    <string name="app_playback_mute">음소거</string>
+    <string name="app_playback_default">기본값</string>
+    <string name="app_playback_foreground">사용 중에만</string>
+    <string name="app_playback_unknown">알 수 없음</string>
+    <string name="app_playback_failed">앱 오디오 재생 설정을 읽거나 변경하지 못했습니다.</string>
+  <string name="open_sound">소리 및 진동 열기</string>
+  <string name="module_note">Vector에서 설정 앱에 이 모듈을 활성화하세요.</string>
+  <string name="status_ready">설정 앱에 적용됨</string>
+  <string name="status_waiting">설정 앱에 적용 대기 중</string>
+</resources>

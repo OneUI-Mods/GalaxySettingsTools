@@ -1,0 +1,6 @@
+.gradle/
+.kotlin/
+.signing/
+local.properties
+**/build/
+artifacts/

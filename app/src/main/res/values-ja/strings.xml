@@ -1,0 +1,26 @@
+<resources>
+  <string name="scope_settings">開発者向けアニメーション倍率</string>
+  <string name="animation_scale_note">開発者向けオプションの3種類の倍率を0.01刻みで設定します。Vectorの対象に「設定」を追加し、設定アプリを開き直してください。この機能はAndroid 17 / One UI 9 BZI9に対応します。OFFでは保存値を保ったまま標準の選択画面へ戻ります。</string>
+  <string name="open_developer_options">開発者向けオプションを開く</string>
+  <string name="animation_scale_hint">0.00〜10.00倍を0.01刻みで指定できます。小さいほど速く、0でアニメーションを無効にします。保存するまで反映しません。</string>
+  <string name="animation_scale_decrease">0.01下げる</string>
+  <string name="animation_scale_increase">0.01上げる</string>
+  <string name="animation_scale_value">アニメーション倍率</string>
+  <string name="animation_scale_save">保存</string>
+  <string name="animation_scale_default">標準値</string>
+  <string name="animation_scale_invalid">0.00〜10.00を小数点以下2桁以内で入力してください。</string>
+  <string name="animation_scale_failed">保存できませんでした。もう一度お試しください。</string>
+    <string name="app_playback_title">アプリごとの音声再生</string>
+    <string name="app_playback_summary">アプリごとに音声再生を許可またはミュートします</string>
+    <string name="app_playback_empty">該当するアプリはありません</string>
+    <string name="app_playback_allow">許可</string>
+    <string name="app_playback_mute">ミュート</string>
+    <string name="app_playback_default">デフォルト</string>
+    <string name="app_playback_foreground">使用中のみ</string>
+    <string name="app_playback_unknown">不明</string>
+    <string name="app_playback_failed">音声再生の設定を読み込み、または変更できませんでした。</string>
+  <string name="open_sound">サウンドとバイブを開く</string>
+  <string name="module_note">Vectorでこのモジュールを「設定」に有効にしてください。</string>
+  <string name="status_ready">設定アプリに適用済み</string>
+  <string name="status_waiting">設定アプリへの適用待ち</string>
+</resources>

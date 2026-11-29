@@ -1,0 +1,26 @@
+<resources>
+  <string name="scope_settings">开发者动画缩放</string>
+  <string name="animation_scale_note">以0.01为单位设置开发者选项中的三种动画缩放。请将设置添加到Vector作用域并重新打开设置。此功能支持Android 17 / One UI 9 BZI9。关闭后恢复原有选择界面并保留已保存的缩放值。</string>
+  <string name="open_developer_options">打开开发者选项</string>
+  <string name="animation_scale_hint">可设置0.00至10.00倍，步长0.01。数值越小速度越快，0表示关闭动画。保存后才会生效。</string>
+  <string name="animation_scale_decrease">减少0.01</string>
+  <string name="animation_scale_increase">增加0.01</string>
+  <string name="animation_scale_value">动画缩放</string>
+  <string name="animation_scale_save">保存</string>
+  <string name="animation_scale_default">默认值</string>
+  <string name="animation_scale_invalid">请输入0.00至10.00，最多两位小数。</string>
+  <string name="animation_scale_failed">无法保存，请重试。</string>
+    <string name="app_playback_title">应用音频播放</string>
+    <string name="app_playback_summary">允许或静音各应用的音频播放</string>
+    <string name="app_playback_empty">没有匹配的应用</string>
+    <string name="app_playback_allow">允许</string>
+    <string name="app_playback_mute">静音</string>
+    <string name="app_playback_default">默认</string>
+    <string name="app_playback_foreground">仅限前台</string>
+    <string name="app_playback_unknown">未知</string>
+    <string name="app_playback_failed">无法读取或更改应用的音频播放设置。</string>
+  <string name="open_sound">打开声音和振动</string>
+  <string name="module_note">请在 Vector 中为设置应用启用此模块。</string>
+  <string name="status_ready">已应用于设置</string>
+  <string name="status_waiting">等待应用到设置</string>
+</resources>

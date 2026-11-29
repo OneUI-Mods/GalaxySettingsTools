@@ -1,0 +1,41 @@
+import java.util.Properties
+
+plugins { id("com.android.application") }
+
+val signingProperties = Properties().apply {
+    providers.environmentVariable("GALAXY_SETTINGS_SIGNING_PROPERTIES").orNull?.let {
+        file(it).reader(Charsets.UTF_8).use(::load)
+    }
+}
+
+android {
+    namespace = "dev.ryuya.galaxysettingstools"
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    buildToolsVersion = "37.0.0"
+    defaultConfig {
+        applicationId = "dev.ryuya.galaxysettingstools"
+        minSdk = 37
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+    buildFeatures { buildConfig = true }
+    if (!signingProperties.isEmpty) {
+        signingConfigs.create("distribution") {
+            storeFile = file(requireNotNull(signingProperties.getProperty("storeFile")))
+            storePassword = requireNotNull(signingProperties.getProperty("storePassword"))
+            keyAlias = requireNotNull(signingProperties.getProperty("keyAlias"))
+            keyPassword = requireNotNull(signingProperties.getProperty("keyPassword"))
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("distribution")
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    compileOnly("io.github.libxposed:api:102.0.0")
+    testImplementation("junit:junit:4.13.2")
+}
