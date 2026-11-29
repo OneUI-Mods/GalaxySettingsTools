@@ -20,7 +20,7 @@
     <string name="app_playback_loading">正在载入…</string>
     <string name="app_playback_failed">无法读取或更改应用的音频播放设置。</string>
   <string name="open_sound">打开声音和振动</string>
-  <string name="module_note">请在 Vector 中为设置应用启用此模块。</string>
+  <string name="module_note">请在 Vector 中为设置启用此模块。为系统界面启用此模块可加快导航模式切换。</string>
   <string name="status_ready">已应用于设置</string>
   <string name="status_waiting">等待应用到设置</string>
     <string name="stock_size_partial">正在计算部分应用的存储空间…</string>

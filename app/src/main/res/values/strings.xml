@@ -21,7 +21,7 @@
     <string name="app_playback_failed">Could not update or read app audio playback.</string>
   <string name="app_name" translatable="false">Galaxy Settings Tools</string>
   <string name="open_sound">Open Sound and vibration</string>
-  <string name="module_note">Enable this module for Settings in Vector.</string>
+  <string name="module_note">Enable this module for Settings in Vector. Enable System UI for faster navigation mode switching.</string>
   <string name="status_ready">Settings hook active</string>
   <string name="status_waiting">Waiting for Settings to load the module</string>
     <string name="stock_size_partial">Calculating storage for some apps…</string>

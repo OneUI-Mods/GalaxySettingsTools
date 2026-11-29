@@ -20,7 +20,7 @@
     <string name="app_playback_loading">불러오는 중…</string>
     <string name="app_playback_failed">앱 오디오 재생 설정을 읽거나 변경하지 못했습니다.</string>
   <string name="open_sound">소리 및 진동 열기</string>
-  <string name="module_note">Vector에서 설정 앱에 이 모듈을 활성화하세요.</string>
+  <string name="module_note">Vector에서 설정 앱에 이 모듈을 활성화하세요. 탐색 모드를 더 빠르게 전환하려면 System UI에도 활성화하세요.</string>
   <string name="status_ready">설정 앱에 적용됨</string>
   <string name="status_waiting">설정 앱에 적용 대기 중</string>
     <string name="stock_size_partial">일부 앱의 저장공간을 계산하는 중…</string>

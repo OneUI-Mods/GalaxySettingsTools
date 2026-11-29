@@ -20,7 +20,7 @@
     <string name="app_playback_loading">読み込み中…</string>
     <string name="app_playback_failed">音声再生の設定を読み込み、または変更できませんでした。</string>
   <string name="open_sound">サウンドとバイブを開く</string>
-  <string name="module_note">Vectorでこのモジュールを「設定」に有効にしてください。</string>
+  <string name="module_note">Vectorでこのモジュールを「設定」に有効にしてください。ナビゲーションの切り替えを高速化するには「System UI」も有効にしてください。</string>
   <string name="status_ready">設定アプリに適用済み</string>
   <string name="status_waiting">設定アプリへの適用待ち</string>
     <string name="stock_size_partial">一部のアプリの容量を集計中…</string>

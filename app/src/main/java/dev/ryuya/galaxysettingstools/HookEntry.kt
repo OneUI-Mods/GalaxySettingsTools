@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.os.UserHandle
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
@@ -18,9 +19,10 @@ class HookEntry : XposedModule() {
     private var startHook: ModernHook.Handle? = null
     private var host: Application? = null
     private var runtime: Runtime? = null
+    private var systemUi: SystemUiRuntime? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
-        if (param.processName != SETTINGS || Build.VERSION.SDK_INT != 37 || Build.DISPLAY != SUPPORTED_BUILD) {
+        if (applicationClass(param.processName) == null || Build.VERSION.SDK_INT != 37 || Build.DISPLAY != SUPPORTED_BUILD) {
             detach()
             return
         }
@@ -28,11 +30,13 @@ class HookEntry : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName != SETTINGS || Application.getProcessName() != SETTINGS ||
+        val process = Application.getProcessName()
+        if (param.packageName != process || Build.VERSION.SDK_INT != 37 ||
             Build.DISPLAY != SUPPORTED_BUILD || startHook != null || host != null
         ) return
+        val appClass = applicationClass(process) ?: return
         val loader = param.classLoader
-        val create = loader.loadClass("com.android.settings.SettingsApplication").getDeclaredMethod("onCreate")
+        val create = loader.loadClass(appClass).getDeclaredMethod("onCreate")
         startHook = ModernHook.hookMethod(create, object : ModernHook.Callback() {
             override fun afterHookedMethod(call: ModernHook.Param) {
                 val app = call.thisObject as? Application ?: return
@@ -43,15 +47,42 @@ class HookEntry : XposedModule() {
                 HostStartupGate.whenUnlocked(app) {
                     runCatching {
                         val guard = CrashGuard.enter(app)
-                        if (!guard.blocked()) install(app, loader, guard, emptyArray<Any>(), 90_000)
-                        else log("SETTINGS_CRASH_GUARD")
-                    }.onFailure { log("SETTINGS_START ${it.javaClass.simpleName}: ${it.message}") }
+                        if (guard.blocked()) log("HOST_CRASH_GUARD process=$process")
+                        else installHost(app, loader, guard, emptyArray<Any>(), 90_000)
+                    }.onFailure { log("HOST_START process=$process ${it.javaClass.simpleName}: ${it.message}") }
                 }
             }
         })
     }
 
-    private fun install(app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long) {
+    private fun installHost(
+        app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long,
+    ) {
+        when (app.packageName) {
+            SETTINGS -> installSettings(app, loader, guard, previous, healthDelay)
+            SYSTEM_UI -> installSystemUi(app, loader, guard, healthDelay)
+            else -> error("Unsupported host")
+        }
+    }
+
+    private fun installSystemUi(app: Application, loader: ClassLoader, guard: CrashGuard?, healthDelay: Long) {
+        check(HostStartupGate.unlocked(app))
+        val scope = SystemUiHookScope { log("SYSTEM_UI_RETIRE ${it.javaClass.simpleName}") }
+        try {
+            check(SystemUiHookScopes.bind(scope) { NavigationOverlayNotifications.install(app, loader) })
+            check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
+        } catch (failure: Throwable) {
+            scope.close()
+            throw failure
+        }
+        val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
+        systemUi = SystemUiRuntime(loader, healthAt)
+        host = app
+        if (guard != null) main.postDelayed(guard::healthy, healthDelay)
+        log("NAVIGATION_SYSTEMUI_READY version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+    }
+
+    private fun installSettings(app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long) {
         check(app.packageName == SETTINGS && HostStartupGate.unlocked(app))
         val info = app.packageManager.getPackageInfo(app.packageName, 0)
         val scope = SystemUiHookScope { log("SETTINGS_RETIRE ${it.javaClass.simpleName}") }
@@ -98,15 +129,21 @@ class HookEntry : XposedModule() {
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean = MainThreadReload.run(main) {
-        val active = runtime ?: return@run false
+        val settings = runtime
+        val navigation = systemUi
         val app = host ?: return@run false
-        if (!active.editor.readyForHotReload() || !active.startup.readyForHotReload() ||
-            !active.sound.readyForHotReload() || !active.filter.readyForHotReload()) return@run false
+        val loader = settings?.loader ?: navigation?.loader ?: return@run false
+        val healthAt = settings?.healthAt ?: navigation?.healthAt ?: 0L
+        if (settings != null && (!settings.editor.readyForHotReload() || !settings.startup.readyForHotReload() ||
+                !settings.sound.readyForHotReload() || !settings.filter.readyForHotReload())) return@run false
         if (!SystemUiHookScopes.tryRetire {
-                val views = (active.editor.liveControllers().asList() + active.sound.liveState() + active.filter.liveState()).toTypedArray()
-                param.setSavedInstanceState(arrayOf(app, active.loader, views, active.healthAt))
+                val views = settings?.let {
+                    (it.editor.liveControllers().asList() + it.sound.liveState() + it.filter.liveState()).toTypedArray()
+                } ?: emptyArray<Any>()
+                param.setSavedInstanceState(arrayOf(app, loader, views, healthAt))
             }) return@run false
         runtime = null
+        systemUi = null
         host = null
         main.removeCallbacksAndMessages(null)
         true
@@ -121,7 +158,7 @@ class HookEntry : XposedModule() {
         val healthAt = previous[3] as Long
         check(MainThreadReload.run(main) {
             val guard = if (healthAt > 0) CrashGuard.resume(app) else null
-            install(app, loader, guard, views, (healthAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            installHost(app, loader, guard, views, (healthAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
             param.oldHookHandles.forEach { it.unhook() }
             log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
             true
@@ -137,7 +174,18 @@ class HookEntry : XposedModule() {
         val healthAt: Long,
     )
 
+    private data class SystemUiRuntime(val loader: ClassLoader, val healthAt: Long)
+
+    private fun applicationClass(process: String): String? = when (process) {
+        SETTINGS -> "com.android.settings.SettingsApplication"
+        SYSTEM_UI -> if (Process.myUserHandle() == UserHandle.getUserHandleForUid(0)) {
+            "com.android.systemui.application.impl.SystemUIApplicationImpl"
+        } else null
+        else -> null
+    }
+
     companion object {
+        private const val SYSTEM_UI = "com.android.systemui"
         const val SETTINGS = "com.android.settings"
         const val SUPPORTED_BUILD = "CP2A.260605.016.S948QOPU1BZI9"
         fun log(message: String) = ModernHook.log(message)
