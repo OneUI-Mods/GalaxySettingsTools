@@ -26,12 +26,16 @@ internal class StockAppsFilterHooks {
     }
 
     private val applying = ThreadLocal<Change>()
+    private var storage: StockAppsStorage? = null
 
     fun install(loader: ClassLoader) {
         runCatching {
             val screen = loader.loadClass("com.android.settings.applications.manageapplications.ManageApplications")
             val adapter = loader.loadClass(screen.name + "\$ApplicationsAdapter")
             val confirm = loader.loadClass(adapter.name + "\$6")
+            storage = runCatching { StockAppsStorage(loader, screen, adapter).also(StockAppsStorage::install) }
+                .onFailure { log("storage scan deferral unavailable: ${it.javaClass.simpleName}") }.getOrNull()
+
             val nativeScreen = adapter.field("mManageApplications")
             val listType = screen.field("mListType")
             val owner = confirm.field("this\$0")
@@ -79,9 +83,11 @@ internal class StockAppsFilterHooks {
                     change.requests++
                     return@aroundMethod null
                 }
-                if (installer == null || Looper.myLooper() != Looper.getMainLooper() || !isAppsList(target)) {
+                if (Looper.myLooper() != Looper.getMainLooper() || !isAppsList(target)) {
                     return@aroundMethod chain.proceed()
                 }
+                storage?.beforeRebuild(target)
+                if (installer == null) return@aroundMethod chain.proceed()
 
                 // rebuild() builds the filter synchronously and captures it in the worker's task.
                 // Use the same predicates in the same order with one installer lookup per app.
@@ -98,8 +104,16 @@ internal class StockAppsFilterHooks {
         }.onFailure { log("unavailable ${it.javaClass.simpleName}: ${it.message}") }
     }
 
+    fun liveState(): List<Any> = storage?.liveState().orEmpty()
+
+    fun reattach(previous: Array<*>) {
+        storage?.reattach(previous)
+    }
+
     fun close() {
         applying.remove()
+        storage?.close()
+        storage = null
     }
 
     private fun Class<*>.field(name: String): Field = getDeclaredField(name).apply { isAccessible = true }

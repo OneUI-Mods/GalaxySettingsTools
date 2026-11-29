@@ -50,10 +50,7 @@ internal class NativeAppPlaybackList(
         val arguments = fragment.getMethod("getArguments")
         val parent = adapter.field("mManageApplications")
         val apps = screen.field("mApplications")
-        val sessionField = adapter.field("mSession")
-        val inventoryField = adapter.field("mState")
-        val inventoryLock = applicationsState.field("mEntriesMap")
-        val sessionFlags = sessionField.type.field("mFlags")
+        val storage = AppListStorageRequests(loader, adapter)
         val menu = screen.field("mOptionsMenu")
         val showPref = adapter.field("mPrefVisible")
         val filter = screen.field("mFilter")
@@ -80,20 +77,8 @@ internal class NativeAppPlaybackList(
         val applyingFilterMenu = ThreadLocal<Boolean>()
 
         fun skipStorageSizes(value: Any) {
-            val session = sessionField.get(value) ?: return
-            val inventory = inventoryField.get(value) ?: return
-            val lock = inventoryLock.get(inventory) ?: return
-            val changed = synchronized(lock) {
-                val flags = sessionFlags.getInt(session)
-                val updated = flags and REQUEST_STORAGE_SIZES.inv()
-                if (updated == flags) false else {
-                    sessionFlags.setInt(session, updated)
-                    true
-                }
-            }
-            if (changed) HookEntry.log("APP_PLAYBACK_STORAGE_SCAN_SKIPPED")
+            if (storage.setRequested(value, false) == true) HookEntry.log("APP_PLAYBACK_STORAGE_SCAN_SKIPPED")
         }
-
 
         val getTitle = screen.method("getTitleResId", Intent::class.java, Bundle::class.java)
         val create = screen.method("onCreate", Bundle::class.java)
@@ -311,7 +296,6 @@ internal class NativeAppPlaybackList(
             intent.component?.className == SUB_SETTINGS && intent.getBooleanExtra(KEY, false) &&
                 intent.getStringExtra(SHOW_FRAGMENT) == PROFILE_FRAGMENT
 
-        private const val REQUEST_STORAGE_SIZES = 4
         private val FILTERS = mapOf("ALL" to 4, "ENABLED" to 5, "DISABLED" to 7, "INSTALLED" to 31)
         private val SORTS = mapOf("NAME" to 0, "LAST_USED" to 2, "LAST_UPDATED" to 3)
     }

@@ -73,12 +73,13 @@ class HookEntry : XposedModule() {
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             editor.reattachControllers(previous)
             sound.reattach(previous)
+            filter.reattach(previous)
         } catch (failure: Throwable) {
             scope.close()
             throw failure
         }
         val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
-        runtime = Runtime(loader, editor, startup, sound, healthAt)
+        runtime = Runtime(loader, editor, startup, sound, filter, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
         // The manager's status does not need to start its provider during Settings' first frame.
@@ -100,7 +101,7 @@ class HookEntry : XposedModule() {
         if (!active.editor.readyForHotReload() || !active.startup.readyForHotReload() ||
             !active.sound.readyForHotReload()) return@run false
         if (!SystemUiHookScopes.tryRetire {
-                val views = (active.editor.liveControllers().asList() + active.sound.liveState()).toTypedArray()
+                val views = (active.editor.liveControllers().asList() + active.sound.liveState() + active.filter.liveState()).toTypedArray()
                 param.setSavedInstanceState(arrayOf(app, active.loader, views, active.healthAt))
             }) return@run false
         runtime = null
@@ -130,6 +131,7 @@ class HookEntry : XposedModule() {
         val editor: DeveloperAnimationHooks,
         val startup: StockSettingsStartupHooks,
         val sound: SoundPlaybackSettingsHook,
+        val filter: StockAppsFilterHooks,
         val healthAt: Long,
     )
 
