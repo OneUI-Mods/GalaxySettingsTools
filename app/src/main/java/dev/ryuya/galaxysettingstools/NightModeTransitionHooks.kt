@@ -39,7 +39,7 @@ internal class NightModeTransitionHooks private constructor() {
         )
     }
 
-    private fun registerCues(app: Context, scope: SystemUiHookScope) {
+    private fun registerCues(app: Context, loader: ClassLoader, scope: SystemUiHookScope) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val cue = NightModeFadeCue.read(intent) ?: return
@@ -49,8 +49,17 @@ internal class NightModeTransitionHooks private constructor() {
             }
         }
         scope.afterActivation {
+            // Keep the reversal cue off the UI thread so a redraw cannot queue it behind the fade.
+            val scheduler = runCatching {
+                val dependency = loader.loadClass("com.android.systemui.Dependency")
+                val owner = dependency.getField("sDependency").get(null)
+                val key = dependency.getField("BG_LOOPER").get(null)
+                val looper = dependency.getMethod("getDependencyInner", Any::class.java)
+                    .invoke(owner, key) as Looper
+                Handler(looper)
+            }.getOrNull()
             app.registerReceiver(
-                receiver, IntentFilter(NightModeFadeCue.ACTION), NightModeFadeCue.SENDER_PERMISSION, null,
+                receiver, IntentFilter(NightModeFadeCue.ACTION), NightModeFadeCue.SENDER_PERMISSION, scheduler,
                 Context.RECEIVER_NOT_EXPORTED,
             )
             scope.onRetire {
@@ -268,12 +277,12 @@ internal class NightModeTransitionHooks private constructor() {
         // WindowManager.TRANSIT_CHANGE and TransitionInfo.FLAG_IS_DISPLAY on the supported build.
         private const val TRANSIT_CHANGE = 6
         private const val FLAG_IS_DISPLAY = 32
-        private const val THEME_FADE_MS = 210L
+        private const val THEME_FADE_MS = 32L
 
         fun install(app: Context, loader: ClassLoader): NightModeTransitionHooks? = runCatching {
             NightModeTransitionHooks().apply {
                 hook(loader)
-                registerCues(app, checkNotNull(SystemUiHookScopes.bound()))
+                registerCues(app, loader, checkNotNull(SystemUiHookScopes.bound()))
             }
         }.onFailure {
             HookEntry.log("NIGHT_MODE_TRANSITION_UNAVAILABLE " + it.javaClass.simpleName + ": " + it.message)

@@ -7,7 +7,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.Trace
-import android.view.MotionEvent
 import android.view.View
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -52,66 +51,50 @@ internal class StockNightModeHooks {
         val setNightMode = UiModeManager::class.java.getDeclaredMethod("setNightMode", Int::class.javaPrimitiveType)
         val main = Looper.getMainLooper()
         var manualRequest: Request? = null
-        val select = controller.getDeclaredMethod("setSelectedValue", String::class.java)
         val selected = controller.getDeclaredMethod("getSelectedValue")
         val scheduled = controller.getDeclaredMethod("isDarkModeScheduled").apply { isAccessible = true }
         val radio = loader.loadClass("com.samsung.android.settings.widget.SecHorizontalRadioPreference")
-        val touch = loader.loadClass(radio.name + "\$\$ExternalSyntheticLambda0")
-        val onTouch = touch.getDeclaredMethod("onTouch", View::class.java, MotionEvent::class.java)
-        val touchPreference = touch.getDeclaredField("f\$0").apply { isAccessible = true }
+        val click = loader.loadClass(radio.name + "\$\$ExternalSyntheticLambda2")
+        val onClick = click.getDeclaredMethod("onClick", View::class.java)
+        val clickedPreference = click.getDeclaredField("f\$0").apply { isAccessible = true }
+        val clickedValue = click.getDeclaredField("f\$1").apply { isAccessible = true }
         val viewBinding = radio.getDeclaredField("mViewBoundListener").apply { isAccessible = true }
         val boundController = viewBinding.type.getDeclaredField("f\$0").apply { isAccessible = true }
         val currentValue = radio.getDeclaredField("mCurrentValue").apply { isAccessible = true }
         val readValue = currentValue.type.getMethod("getValue")
-        val lightOption = app.resources.getIdentifier("item1", "id", app.packageName)
-        val darkOption = app.resources.getIdentifier("item2", "id", app.packageName)
 
-        ModernHook.aroundMethod(select) { chain ->
-            val owner = chain.thisObject
-            val value = chain.args[0]
-            if (Looper.myLooper() !== main || owner == null || !hasPendingSelection() ||
-                (value != "0" && value != "1") || scheduled.invoke(owner) != false ||
-                selected.invoke(owner) != value
-            ) return@aroundMethod chain.proceed()
-
-            val mode = if (value == "1") UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
-            if (mode == lastRequestedMode) return@aroundMethod true
-            val manager = app.getSystemService(UiModeManager::class.java)
-            if (manager != null && submit(app, Request(manager, mode))) true else chain.proceed()
-        }
-
-        ModernHook.aroundMethod(onTouch) { chain ->
+        ModernHook.aroundMethod(onClick) { chain ->
             val source = chain.thisObject
             val view = chain.args[0] as? View
-            val event = chain.args[1] as? MotionEvent
-            if (source == null || view == null || event?.actionMasked != MotionEvent.ACTION_UP ||
-                Looper.myLooper() !== main || !hasPendingSelection()
+            if (source == null || view?.isEnabled != true || !view.isAttachedToWindow ||
+                Looper.myLooper() !== main || !hasRecentSelection()
             ) return@aroundMethod chain.proceed()
 
-            val preference = touchPreference.get(source)
+            val preference = clickedPreference.get(source)
             val binding = viewBinding.get(preference) ?: return@aroundMethod chain.proceed()
             val owner = boundController.get(binding)
-            if (!controller.isInstance(owner) || scheduled.invoke(owner) != false ||
-                !view.isEnabled || !view.isAttachedToWindow
-            ) return@aroundMethod chain.proceed()
-            val value = when (view.id) {
-                lightOption -> "0"
-                darkOption -> "1"
-                else -> return@aroundMethod chain.proceed()
-            }
-            val mode = if (value == "1") UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
-            if (mode == lastRequestedMode || (readValue.invoke(currentValue.get(preference)) != value &&
-                    selected.invoke(owner) != value)
-            ) {
+            if (!controller.isInstance(owner) || scheduled.invoke(owner) != false) {
                 return@aroundMethod chain.proceed()
             }
+            val value = clickedValue.get(source)
+            val mode = when (value) {
+                "0" -> UiModeManager.MODE_NIGHT_NO
+                "1" -> UiModeManager.MODE_NIGHT_YES
+                else -> return@aroundMethod chain.proceed()
+            }
 
-            // The widget can suppress onPreferenceChange when a physical tap selects its
-            // already displayed value while an opposite request is waiting on the fade.
+            if (mode == lastRequestedMode ||
+                (readValue.invoke(currentValue.get(preference)) != value && selected.invoke(owner) != value)
+            ) return@aroundMethod chain.proceed()
+
+            // A genuine click can select the already displayed or committed value while a
+            // different selection is crossing processes. Retain its intent through the stock UI.
             val beforeClick = generation.get()
             val result = chain.proceed()
             val manager = app.getSystemService(UiModeManager::class.java)
-            if (generation.get() == beforeClick && manager != null) submit(app, Request(manager, mode))
+            if (generation.get() == beforeClick && manager != null && submit(app, Request(manager, mode))) {
+                HookEntry.log("NIGHT_MODE_RAPID_SELECTION_RECOVERED")
+            }
             result
         }
 
@@ -143,8 +126,7 @@ internal class StockNightModeHooks {
             manualRequest = null
             if (submit(app, request)) null else chain.proceed()
         }
-        ModernHook.deoptimize(onTouch)
-        ModernHook.deoptimize(select)
+        ModernHook.deoptimize(onClick)
         ModernHook.deoptimize(run)
     }.onFailure {
         HookEntry.log("NIGHT_MODE_HOOK " + it.javaClass.simpleName + ": " + it.message)
@@ -157,7 +139,7 @@ internal class StockNightModeHooks {
         worker.shutdown()
     }
 
-    private fun hasPendingSelection() = outstanding.get() > 0 &&
+    private fun hasRecentSelection() = lastRequestedAt != 0L &&
         SystemClock.uptimeMillis() - lastRequestedAt in 0L..1_200L
 
     private fun submit(app: Application, request: Request): Boolean {
@@ -167,6 +149,9 @@ internal class StockNightModeHooks {
             Configuration.UI_MODE_NIGHT_NO
         }
         val current = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (request.mode == lastRequestedMode && hasRecentSelection() &&
+            (outstanding.get() > 0 || current == desired)
+        ) return true
         if (!enqueue(app, request, desired)) return false
         expectedWindowMode = if (current != desired) desired else Configuration.UI_MODE_NIGHT_UNDEFINED
         windowExpiresAt = SystemClock.uptimeMillis() + 1_000L
@@ -175,7 +160,7 @@ internal class StockNightModeHooks {
 
     private fun enqueue(app: Application, request: Request, desired: Int): Boolean {
         val requestedAt = SystemClock.uptimeMillis()
-        val consecutive = requestedAt - lastRequestedAt in 0L..1_200L
+        val consecutive = hasRecentSelection()
         val requestGeneration = generation.incrementAndGet()
         lastRequestedAt = requestedAt
         lastRequestedMode = request.mode
