@@ -100,7 +100,7 @@ internal class NightModeNotificationHooks private constructor() {
             observer = tree
             preDraw = listener
             tree.addOnPreDrawListener(listener)
-            handler.postDelayed(replay, REFRESH_DELAY_MS)
+            handler.postDelayed(replay, NightModeTransitionHooks.HIDDEN_REFRESH_TIMEOUT_MS)
         }
 
         ModernHook.aroundMethod(updateNotifications) { chain ->
@@ -149,7 +149,6 @@ internal class NightModeNotificationHooks private constructor() {
 
     companion object {
         private const val STATUS_BAR_SHADE = 0
-        private const val REFRESH_DELAY_MS = 200L
 
         fun install(loader: ClassLoader): NightModeNotificationHooks? = runCatching {
             NightModeNotificationHooks().apply { hook(loader) }

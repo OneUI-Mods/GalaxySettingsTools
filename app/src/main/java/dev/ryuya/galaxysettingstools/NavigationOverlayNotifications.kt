@@ -21,7 +21,7 @@ internal object NavigationOverlayNotifications {
         val initialPaths = assets.paths(app)
         val previousPaths = WeakHashMap<Any, List<String>>()
         val fragments = NavigationFragmentReload.install(loader)
-        val nightMode = NightModeTransitionHooks.install(loader)
+        val nightMode = NightModeTransitionHooks.install(app, loader)
         val nightNotifications = NightModeNotificationHooks.install(loader)
         val nightVolume = NightModeVolumePanelHooks.install(app, loader)
         val quickPanel = NightModeQuickPanelHooks.install(loader)

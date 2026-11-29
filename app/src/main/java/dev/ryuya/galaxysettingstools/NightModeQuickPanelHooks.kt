@@ -92,7 +92,7 @@ internal class NightModeQuickPanelHooks private constructor() {
             }
             pending[owner] = Deferred(callback, Configuration(configuration), observer, listener)
             observer.addOnPreDrawListener(listener)
-            if (pending.size == 1 && !handler.postDelayed(timeout, REFRESH_DELAY_MS)) {
+            if (pending.size == 1 && !handler.postDelayed(timeout, NightModeTransitionHooks.HIDDEN_REFRESH_TIMEOUT_MS)) {
                 discard(owner)
                 return@aroundMethod chain.proceed()
             }
@@ -117,7 +117,6 @@ internal class NightModeQuickPanelHooks private constructor() {
     }
 
     companion object {
-        private const val REFRESH_DELAY_MS = 180L
 
         fun install(loader: ClassLoader): NightModeQuickPanelHooks? = runCatching {
             NightModeQuickPanelHooks().apply { hook(loader) }

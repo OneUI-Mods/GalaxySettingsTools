@@ -70,7 +70,7 @@ internal class NightModeVolumePanelHooks private constructor() {
                     if (pendingTarget != null && pendingTarget !== target) replay.run()
                     handler.removeCallbacks(replay)
                     pending = WeakReference(target)
-                    if (handler.postDelayed(replay, REFRESH_DELAY_MS)) {
+                    if (handler.postDelayed(replay, NightModeTransitionHooks.HIDDEN_REFRESH_TIMEOUT_MS)) {
                         HookEntry.log("NIGHT_MODE_HIDDEN_VOLUME_DEFERRED")
                         return@aroundMethod null
                     }
@@ -111,7 +111,6 @@ internal class NightModeVolumePanelHooks private constructor() {
     }
 
     companion object {
-        private const val REFRESH_DELAY_MS = 160L
 
         fun install(app: Application, loader: ClassLoader): NightModeVolumePanelHooks? = runCatching {
             NightModeVolumePanelHooks().apply { hook(app, loader) }
