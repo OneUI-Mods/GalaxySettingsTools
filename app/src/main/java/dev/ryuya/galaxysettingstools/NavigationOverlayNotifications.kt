@@ -27,7 +27,7 @@ internal object NavigationOverlayNotifications {
         val nightVolume = NightModeVolumePanelHooks.install(app, loader)
         val quickPanel = NightModeQuickPanelHooks.install(loader)
         val shade = NightModeShadeRendering.install(loader)
-        NightModeBarRelayout.install(loader)
+        val windows = NightModeBarRelayout.install(loader)
         val main = Looper.getMainLooper()
         var navigationOnly = false
 
@@ -47,6 +47,7 @@ internal object NavigationOverlayNotifications {
                 nightVolume?.configurationChanged(change, nightUiMode)
                 quickPanel?.configurationChanged(change, nightUiMode)
                 shade?.configurationChanged(change, nightUiMode)
+                windows?.configurationChanged(change, nightUiMode)
                 if (nightUiMode != 0) return@runCatching null
 
                 val old = previousPaths[owner] ?: initialPaths

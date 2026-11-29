@@ -10,11 +10,29 @@ import android.view.View
 internal class NightModeNavigationRefresh private constructor() {
     private class Work(val bar: Any, val frame: View, val rotation: Int, val uiMode: Int)
 
+    private class IconWork(val uiMode: Int, val refresh: () -> Unit)
+
     private val main = Looper.getMainLooper()
     private val handler = Handler(main)
     private var nightMode = 0
     @Volatile private var pending: Work? = null
     private lateinit var replay: Runnable
+    @Volatile private var pendingIcons: IconWork? = null
+    private val replayIcons = object : Runnable {
+        override fun run() {
+            val work = pendingIcons ?: return
+            pendingIcons = null
+            handler.removeCallbacks(this)
+            Trace.beginSection("SettingsTools#refreshNavigationIcons")
+            try {
+                work.refresh()
+            } catch (error: ReflectiveOperationException) {
+                HookEntry.log("NIGHT_MODE_NAVIGATION_ICON_REFRESH_FAILED " + error.javaClass.simpleName)
+            } finally {
+                Trace.endSection()
+            }
+        }
+    }
 
     fun setConfigurationMode(uiMode: Int): Int {
         val previous = nightMode
@@ -23,11 +41,12 @@ internal class NightModeNavigationRefresh private constructor() {
     }
 
     fun fadeStarted(night: Int) {
-        val work = pending ?: return
-        if ((work.uiMode and Configuration.UI_MODE_NIGHT_MASK) == night) {
-            handler.post {
-                if (pending === work) replay.run()
-            }
+        val work = pending?.takeIf { (it.uiMode and Configuration.UI_MODE_NIGHT_MASK) == night }
+        val icons = pendingIcons?.takeIf { (it.uiMode and Configuration.UI_MODE_NIGHT_MASK) == night }
+        if (work == null && icons == null) return
+        handler.post {
+            if (work != null && pending === work) replay.run()
+            if (icons != null && pendingIcons === icons) replayIcons.run()
         }
     }
 
@@ -108,13 +127,90 @@ internal class NightModeNavigationRefresh private constructor() {
             null
         }
         ModernHook.onGenerationRetired {
-            if (Looper.myLooper() === main) replay.run() else handler.post(replay)
+            val refresh = Runnable {
+                replay.run()
+                replayIcons.run()
+            }
+            if (Looper.myLooper() === main) refresh.run() else handler.post(refresh)
         }
         ModernHook.deoptimize(configurationChanged)
+        runCatching { hookIcons(loader) }.onFailure {
+            HookEntry.log("NIGHT_MODE_NAVIGATION_ICON_REFRESH_UNAVAILABLE " + it.javaClass.simpleName)
+        }
+    }
+
+    private fun hookIcons(loader: ClassLoader) {
+        val navigation = "com.android.systemui.navigationbar"
+        val viewType = loader.loadClass("$navigation.views.NavigationBarView")
+        val samsungView = loader.loadClass("$navigation.views.SamsungNavigationBarView")
+        val frameType = loader.loadClass("$navigation.views.NavigationBarFrame")
+        val store = loader.loadClass("$navigation.store.NavBarStoreImpl")
+        val kit = loader.loadClass("$navigation.bandaid.Band\$Kit")
+        val action = loader.loadClass("$navigation.store.NavBarStoreAction")
+        val updateIcons = loader.loadClass(action.name + "\$UpdateNavBarIconAndHints")
+        val configChanged = loader.loadClass("$navigation.store.EventTypeFactory\$EventType\$OnConfigChanged")
+        val config = configChanged.getDeclaredField("newConfig").apply { isAccessible = true }
+        val event = kit.getDeclaredField("event").apply { isAccessible = true }
+        val displayId = kit.getDeclaredField("displayId").apply { isAccessible = true }
+        val apply = store.getDeclaredMethod("apply", kit, action)
+        val module = store.getDeclaredMethod("getModule", Class::class.java, Int::class.javaPrimitiveType)
+        val mode = viewType.getDeclaredField("mNavBarMode").apply { isAccessible = true }
+        val flags = viewType.getDeclaredField("mNavbarFlags").apply { isAccessible = true }
+        val buttons = listOf("getBackButton", "getHomeButton", "getRecentsButton", "getAccessibilityButton")
+            .map { viewType.getMethod(it) }
+        val buttonView = buttons.first().returnType.getDeclaredField("mCurrentView").apply { isAccessible = true }
+        val taskbar = loader.loadClass("$navigation.TaskbarDelegate")
+
+        fun viewFor(owner: Any): View? = module.invoke(owner, viewType, Display.DEFAULT_DISPLAY) as? View
+
+        ModernHook.aroundMethod(apply) { chain ->
+            val owner = chain.thisObject
+            val update = chain.args[1]
+            if (owner == null || Looper.myLooper() !== main || !updateIcons.isInstance(update)) {
+                return@aroundMethod chain.proceed()
+            }
+            val args = chain.args[0]
+            if (displayId.getInt(args) != Display.DEFAULT_DISPLAY) return@aroundMethod chain.proceed()
+            val change = event.get(args)
+            val targetMode = nightMode
+            val view = if (targetMode != 0 && configChanged.isInstance(change) &&
+                (config.get(change) as Configuration).uiMode == targetMode
+            ) viewFor(owner) else null
+            val root = view?.rootView
+            if (view == null || !samsungView.isInstance(view) || !frameType.isInstance(root) ||
+                !view.isAttachedToWindow || !view.isLaidOut || view.display?.displayId != Display.DEFAULT_DISPLAY ||
+                view.resources.configuration.uiMode != targetMode || mode.getInt(view) != GESTURAL ||
+                (flags.getInt(view) and IME_BUTTON_FLAGS) != 0 ||
+                module.invoke(owner, taskbar, Display.DEFAULT_DISPLAY) != null ||
+                buttons.any { (buttonView.get(it.invoke(view)) as? View)?.isShown == true }
+            ) {
+                pendingIcons = null
+                handler.removeCallbacks(replayIcons)
+                return@aroundMethod chain.proceed()
+            }
+            // The immediately following stock actions still update the current bar tint and background.
+            // Rebuild button drawables after the display has submitted its first themed frame.
+            val work = IconWork(targetMode) {
+                if (view.isAttachedToWindow && view.rootView === root && viewFor(owner) === view &&
+                    view.resources.configuration.uiMode == targetMode
+                ) {
+                    apply.invoke(owner, args, update)
+                }
+            }
+            handler.removeCallbacks(replayIcons)
+            pendingIcons = work
+            if (!handler.postDelayed(replayIcons, MAX_DELAY_MS)) {
+                pendingIcons = null
+                return@aroundMethod chain.proceed()
+            }
+            HookEntry.log("NIGHT_MODE_NAVIGATION_ICONS_DEFERRED")
+            owner
+        }
     }
 
     companion object {
         private const val GESTURAL = 2
+        private const val IME_BUTTON_FLAGS = 1 or 4
         private const val MAX_DELAY_MS = 460L
 
         fun install(loader: ClassLoader): NightModeNavigationRefresh? = runCatching {

@@ -38,14 +38,18 @@ internal class NightModeVolumePanelHooks private constructor() {
         val handler = Handler(main)
 
         var pending: WeakReference<Any>? = null
+        var pendingMode = 0
+        var replaying = false
 
         val replay = object : Runnable {
             override fun run() {
                 handler.removeCallbacks(this)
                 val target = pending?.get()
                 pending = null
+                pendingMode = 0
                 if (target == null) return
 
+                replaying = true
                 Trace.beginSection("SettingsTools#refreshHiddenVolumePanel")
                 try {
                     runCatching { configurationChanged.invoke(target) }.onFailure {
@@ -53,23 +57,28 @@ internal class NightModeVolumePanelHooks private constructor() {
                     }
                 } finally {
                     Trace.endSection()
+                    replaying = false
                 }
             }
         }
 
         ModernHook.aroundMethod(configurationChanged) { chain ->
-            if (Looper.myLooper() !== main) return@aroundMethod chain.proceed()
+            if (Looper.myLooper() !== main || replaying) return@aroundMethod chain.proceed()
             val target = chain.thisObject ?: return@aroundMethod chain.proceed()
             val pendingTarget = pending?.get()
             val matchesTheme = nightUiMode != 0 && SystemClock.uptimeMillis() <= expiresAt &&
                 app.resources.configuration.uiMode == nightUiMode
             if (matchesTheme) {
-                nightUiMode = 0
                 val current = state.invoke(panel.get(owner.get(target)))
                 if (current != null && isVisible.none { it.invoke(current) == true }) {
+                    if (pendingTarget === target && pendingMode == nightUiMode) {
+                        HookEntry.log("NIGHT_MODE_HIDDEN_VOLUME_COALESCED")
+                        return@aroundMethod null
+                    }
                     if (pendingTarget != null && pendingTarget !== target) replay.run()
                     handler.removeCallbacks(replay)
                     pending = WeakReference(target)
+                    pendingMode = nightUiMode
                     if (handler.postDelayed(replay, NightModeTransitionHooks.HIDDEN_REFRESH_TIMEOUT_MS)) {
                         HookEntry.log("NIGHT_MODE_HIDDEN_VOLUME_DEFERRED")
                         return@aroundMethod null
@@ -80,6 +89,7 @@ internal class NightModeVolumePanelHooks private constructor() {
             if (pendingTarget === target || pending?.get() === target) {
                 handler.removeCallbacks(replay)
                 pending = null
+                pendingMode = 0
             }
             chain.proceed()
         }
@@ -101,6 +111,7 @@ internal class NightModeVolumePanelHooks private constructor() {
             if (Looper.myLooper() === main && pending?.get() === callbacks.get(chain.thisObject)) {
                 handler.removeCallbacks(replay)
                 pending = null
+                pendingMode = 0
             }
             chain.proceed()
         }
