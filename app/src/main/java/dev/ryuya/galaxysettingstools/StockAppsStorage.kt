@@ -5,7 +5,11 @@ import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.view.ViewGroup
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
@@ -21,6 +25,7 @@ internal class StockAppsStorage(
         var loading = false
         var delay: Runnable? = null
         var job: StockSizeScan.Job? = null
+        var partialStatus: View? = null
         val attempted = HashSet<ApplicationInfo>()
     }
 
@@ -35,6 +40,7 @@ internal class StockAppsStorage(
     private val resumed = adapter.field("mResumed")
     private val entriesLoaded = adapter.field("mHasReceivedLoadEntries")
     private val loading = adapter.field("mLoadingViewController")
+    private val content = loading.type.field("mContentView")
     private val display = loading.type.getDeclaredMethod(
         "handleLoadingContainer", Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
     )
@@ -84,6 +90,12 @@ internal class StockAppsStorage(
             if (!isStockApps(target)) return@aroundMethod chain.proceed()
             val sizeScan = scan
             if (sizeScan != null && lastSort.getInt(target) == SORT_SIZE && resumed.getBoolean(target)) {
+                val update = updates[target]
+                if (update?.partialStatus != null && update.job != null) {
+                    val result = chain.proceed()
+                    update.loading = false
+                    return@aroundMethod result
+                }
                 val entries = chain.args[0] as? List<*>
                 if (entries != null) {
                     val waiting = runCatching { waitForSizes(sizeScan, target, entries) }.getOrElse {
@@ -125,12 +137,48 @@ internal class StockAppsStorage(
         if (candidates.isEmpty()) return false
         val update = active ?: begin(target, false)
         candidates.forEach { update.attempted.add(it.info) }
-        update.job = scan.launch(target, candidates) { job ->
-            if (updates[target] !== update || update.job !== job) return@launch
-            update.job = null
-            rebuild.invoke(target)
-        }
+        update.job = scan.launch(
+            target, candidates,
+            onPartial = { job ->
+                if (updates[target] === update && update.job === job && update.partialStatus == null) {
+                    update.partialStatus = addPartialStatus(target)
+                    if (update.partialStatus != null) {
+                        update.delay?.let(main::removeCallbacks)
+                        rebuild.invoke(target)
+                        HookEntry.log("STOCK_APPS_SIZE partial rows requested")
+                    }
+                }
+            },
+            onComplete = { job ->
+                if (updates[target] === update && update.job === job) {
+                    update.job = null
+                    rebuild.invoke(target)
+                }
+            },
+        )
         return true
+    }
+
+    private fun addPartialStatus(target: Any): View? {
+        val list = content.get(loading.get(target)) as? View ?: return null
+        val frame = list.parent as? ViewGroup ?: return null
+        val wrapper = frame.parent as? LinearLayout ?: return null
+        val context = list.context
+        val text = runCatching {
+            context.createPackageContext(BuildConfig.APPLICATION_ID, 0).getText(R.string.stock_size_partial)
+        }.getOrNull() ?: return null
+        val density = context.resources.displayMetrics.density
+        val status = TextView(context).apply {
+            this.text = text
+            gravity = Gravity.CENTER
+            setTextAppearance(android.R.style.TextAppearance_Material_Body2)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            val horizontal = (20 * density).toInt()
+            val vertical = (10 * density).toInt()
+            setPadding(horizontal, vertical, horizontal, vertical)
+        }
+        wrapper.addView(status, wrapper.indexOfChild(frame), LinearLayout.LayoutParams(-1, -2))
+        return status
     }
 
     private fun begin(target: Any, alreadyLoading: Boolean): Update = Update().also { update ->
@@ -155,6 +203,7 @@ internal class StockAppsStorage(
         val update = updates.remove(target) ?: return false
         update.delay?.let(main::removeCallbacks)
         update.job?.cancelled?.set(true)
+        update.partialStatus?.let { status -> (status.parent as? ViewGroup)?.removeView(status) }
         if (restore && update.loading) {
             loading.get(target)?.let { controller ->
                 if (itemCount.invoke(target) as Int > 0) display.invoke(controller, true, false, false)

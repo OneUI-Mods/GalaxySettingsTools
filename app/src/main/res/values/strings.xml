@@ -24,4 +24,5 @@
   <string name="module_note">Enable this module for Settings in Vector.</string>
   <string name="status_ready">Settings hook active</string>
   <string name="status_waiting">Waiting for Settings to load the module</string>
+    <string name="stock_size_partial">Calculating storage for some apps…</string>
 </resources>

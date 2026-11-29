@@ -17,6 +17,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 /** Query only the current filter's native entries and publish through the stock result receiver. */
 @Suppress("DEPRECATION")
@@ -67,7 +68,12 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
     }
 
     @SuppressLint("MissingPermission")
-    fun launch(adapter: Any, candidates: List<Candidate>, onComplete: (Job) -> Unit): Job {
+    fun launch(
+        adapter: Any,
+        candidates: List<Candidate>,
+        onPartial: (Job) -> Unit,
+        onComplete: (Job) -> Unit,
+    ): Job {
         val inventory = requireNotNull(stateField.get(adapter))
         val apps = requireNotNull(entries.get(inventory)) as SparseArray<*>
         val manager = stats.get(inventory) as StorageStatsManager
@@ -77,7 +83,32 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
         val next = AtomicInteger()
         val job = Job()
         val started = SystemClock.elapsedRealtime()
-        val results = arrayOfNulls<StorageStats>(candidates.size)
+        val results = AtomicReferenceArray<StorageStats>(candidates.size)
+        val published = BooleanArray(candidates.size)
+        fun publishResolved(): Int = synchronized(apps) {
+            var count = 0
+            for ((index, item) in candidates.withIndex()) {
+                if (job.cancelled.get()) break
+                if (published[index]) continue
+                val result = results.get(index) ?: continue
+                val saved = runCatching {
+                    val user = userId.invoke(UserHandle.getUserHandleForUid(item.info.uid)) as Int
+                    val active = (apps.get(user) as? Map<*, *>)?.get(item.info.packageName)
+                    if (active !== item.entry || info.get(active) !== item.info) return@runCatching false
+                    val native = packageStats.newInstance(item.info.packageName, user) as PackageStats
+                    native.codeSize = result.appBytes
+                    native.dataSize = result.dataBytes
+                    native.cacheSize = result.cacheBytes
+                    completed.invoke(receiver, native, true)
+                    true
+                }.getOrDefault(false)
+                if (saved) {
+                    published[index] = true
+                    count++
+                }
+            }
+            count
+        }
         repeat(expected) {
             workers.execute {
                 try {
@@ -86,34 +117,30 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
                         if (index >= candidates.size) break
                         val app = candidates[index].info
                         val volume = app.storageUuid ?: continue
-                        results[index] = runCatching {
+                        results.set(index, runCatching {
                             manager.queryStatsForPackage(volume, app.packageName, UserHandle.getUserHandleForUid(app.uid))
-                        }.getOrNull()
+                        }.getOrNull())
                     }
                 } finally {
-                    if (left.decrementAndGet() == 0 && !job.cancelled.get()) {
-                        var published = 0
-                        synchronized(apps) {
-                            for ((index, item) in candidates.withIndex()) {
-                                if (job.cancelled.get()) break
-                                val result = results[index] ?: continue
-                                if (runCatching {
-                                        val user = userId.invoke(UserHandle.getUserHandleForUid(item.info.uid)) as Int
-                                        val active = (apps.get(user) as? Map<*, *>)?.get(item.info.packageName)
-                                        if (active !== item.entry || info.get(active) !== item.info) false else {
-                                            val native = packageStats.newInstance(item.info.packageName, user) as PackageStats
-                                            native.codeSize = result.appBytes
-                                            native.dataSize = result.dataBytes
-                                            native.cacheSize = result.cacheBytes
-                                            completed.invoke(receiver, native, true)
-                                            true
-                                        }
-                                    }.getOrDefault(false)) published++
+                    val remaining = left.decrementAndGet()
+                    if (!job.cancelled.get()) {
+                        if (remaining == 0) {
+                            publishResolved()
+                            if (!job.cancelled.get()) {
+                                val saved = synchronized(apps) { published.count { it } }
+                                HookEntry.log("STOCK_APPS_SIZE selected=${candidates.size} saved=$saved elapsed=${SystemClock.elapsedRealtime() - started}ms")
+                                main.post { if (!job.cancelled.get()) onComplete(job) }
                             }
-                        }
-                        if (!job.cancelled.get()) {
-                            HookEntry.log("STOCK_APPS_SIZE selected=${candidates.size} saved=$published elapsed=${SystemClock.elapsedRealtime() - started}ms")
-                            main.post { if (!job.cancelled.get()) onComplete(job) }
+                        } else {
+                            // All unstarted packages have been claimed. Give the last query time
+                            // to finish before publishing and sorting the already measured rows.
+                            main.postDelayed({
+                                if (!job.cancelled.get() && left.get() > 0) workers.execute {
+                                    if (left.get() > 0 && publishResolved() > 0) {
+                                        main.post { if (!job.cancelled.get() && left.get() > 0) onPartial(job) }
+                                    }
+                                }
+                            }, PARTIAL_RESULT_DELAY_MS)
                         }
                     }
                 }
@@ -132,5 +159,6 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
     private companion object {
         // More concurrent reads did not shorten the longest StorageStats call on the supported Galaxy.
         const val CONCURRENCY = 2
+        const val PARTIAL_RESULT_DELAY_MS = 350L
     }
 }
