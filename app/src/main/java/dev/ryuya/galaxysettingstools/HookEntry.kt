@@ -99,7 +99,7 @@ class HookEntry : XposedModule() {
         val active = runtime ?: return@run false
         val app = host ?: return@run false
         if (!active.editor.readyForHotReload() || !active.startup.readyForHotReload() ||
-            !active.sound.readyForHotReload()) return@run false
+            !active.sound.readyForHotReload() || !active.filter.readyForHotReload()) return@run false
         if (!SystemUiHookScopes.tryRetire {
                 val views = (active.editor.liveControllers().asList() + active.sound.liveState() + active.filter.liveState()).toTypedArray()
                 param.setSavedInstanceState(arrayOf(app, active.loader, views, active.healthAt))

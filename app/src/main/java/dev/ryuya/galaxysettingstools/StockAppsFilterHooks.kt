@@ -71,6 +71,7 @@ internal class StockAppsFilterHooks {
                     applying.remove()
                 }
                 if (change.requests > 0) {
+                    storage?.onUserSelection(target)
                     rebuild.invoke(target)
                     log("stock rebuild requests=${change.requests} executed=1")
                 }
@@ -103,6 +104,8 @@ internal class StockAppsFilterHooks {
             listOf(click, rebuild).forEach(ModernHook::deoptimize)
         }.onFailure { log("unavailable ${it.javaClass.simpleName}: ${it.message}") }
     }
+
+    fun readyForHotReload(): Boolean = storage?.readyForHotReload() != false
 
     fun liveState(): List<Any> = storage?.liveState().orEmpty()
 
