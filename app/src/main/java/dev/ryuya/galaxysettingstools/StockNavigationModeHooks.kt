@@ -42,6 +42,7 @@ internal class StockNavigationModeHooks {
         val setGesture = selector.getDeclaredMethod("setGestureMode")
         val relaunch = NavigationSettingsRelaunch.install(app, loader, nightMode)
         NavigationPreviewResources.install(loader, selector)
+        val listStretch = NavigationListStretch.install(loader)
         val main = Looper.getMainLooper()
         val mainHandler = Handler(main)
         val walletWorker = runCatching {
@@ -59,6 +60,7 @@ internal class StockNavigationModeHooks {
             if (handler.looper != Looper.myLooper() || handler.looper != main) return
             val pending = runnableField.get(overlay) as? Runnable ?: return
             relaunch?.capture()
+            listStretch?.switching(owner)
             expedited[pending] = toGestures
             // Keep the stock Runnable identity so subsequent taps can cancel pending callbacks.
             handler.removeCallbacks(pending)

@@ -24,6 +24,7 @@ internal object NavigationOverlayNotifications {
         val nightMode = NightModeTransitionHooks.install(loader)
         val nightNotifications = NightModeNotificationHooks.install(loader)
         val nightVolume = NightModeVolumePanelHooks.install(app, loader)
+        val quickPanel = NightModeQuickPanelHooks.install(loader)
         val main = Looper.getMainLooper()
         var navigationOnly = false
 
@@ -40,6 +41,7 @@ internal object NavigationOverlayNotifications {
                 nightMode?.configurationChanged(change, nightUiMode)
                 nightNotifications?.configurationChanged(change, nightUiMode)
                 nightVolume?.configurationChanged(change, nightUiMode)
+                quickPanel?.configurationChanged(change, nightUiMode)
                 val old = previousPaths[owner] ?: initialPaths
                 val current = assets.paths(context.get(owner) as Context)
                 previousPaths[owner] = current
