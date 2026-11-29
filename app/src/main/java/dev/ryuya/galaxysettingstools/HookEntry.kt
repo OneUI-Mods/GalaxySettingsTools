@@ -22,7 +22,7 @@ class HookEntry : XposedModule() {
     private var auxiliary: AuxiliaryRuntime? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
-        if (applicationClass(param.processName) == null || Build.VERSION.SDK_INT != 37 || Build.DISPLAY != SUPPORTED_BUILD) {
+        if (applicationClass(param.processName) == null || !supportsPlatform()) {
             detach()
             return
         }
@@ -31,12 +31,16 @@ class HookEntry : XposedModule() {
 
     override fun onPackageReady(param: PackageReadyParam) {
         val process = Application.getProcessName()
-        if (param.packageName != process || Build.VERSION.SDK_INT != 37 ||
-            Build.DISPLAY != SUPPORTED_BUILD || startHook != null || host != null
+        if (param.packageName != process || !supportsPlatform() || startHook != null || host != null
         ) return
         val appClass = applicationClass(process) ?: return
         val loader = param.classLoader
-        val create = loader.loadClass(appClass).getDeclaredMethod("onCreate")
+        val create = runCatching {
+            loader.loadClass(appClass).getDeclaredMethod("onCreate").also {
+                check(it.returnType == Void.TYPE)
+            }
+        }.onFailure { log("HOST_CONTRACT_MISSING process=$process ${it.javaClass.simpleName}") }
+            .getOrNull() ?: return
         startHook = ModernHook.hookMethod(create, object : ModernHook.Callback() {
             override fun afterHookedMethod(call: ModernHook.Param) {
                 val app = call.thisObject as? Application ?: return
@@ -105,7 +109,7 @@ class HookEntry : XposedModule() {
         scope.onRetire(nightMode::close)
         try {
             SystemUiHookScopes.bind(scope) {
-                editor.install(app, loader, info.versionName)
+                editor.install(app, loader)
                 startup.install(loader, info.longVersionCode)
                 sound.install(app, loader)
                 filter.install(loader)
@@ -202,7 +206,8 @@ class HookEntry : XposedModule() {
         private const val LAUNCHER = "com.sec.android.app.launcher"
         private const val SYSTEM_UI = "com.android.systemui"
         const val SETTINGS = "com.android.settings"
-        const val SUPPORTED_BUILD = "CP2A.260605.016.S948QOPU1BZI9"
+        fun supportsPlatform(sdk: Int = Build.VERSION.SDK_INT): Boolean =
+            sdk == 37 && Build.MODEL == "SM-S948Q"
         fun log(message: String) = ModernHook.log(message)
     }
 }

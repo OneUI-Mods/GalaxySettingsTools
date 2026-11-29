@@ -5,7 +5,6 @@ import android.app.Application
 import android.app.Application.ActivityLifecycleCallbacks
 import android.content.Context
 import android.database.ContentObserver
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -68,10 +67,10 @@ class DeveloperAnimationHooks {
         hooks.clear()
     }
 
-    fun install(context: Application, loader: ClassLoader?, settingsVersion: String?): Boolean {
+    fun install(context: Application, loader: ClassLoader?): Boolean {
         this.context = context
         try {
-            if (Build.VERSION.SDK_INT != 37 || HookEntry.SUPPORTED_BUILD != Build.DISPLAY || settingsVersion != "17") {
+            if (!HookEntry.supportsPlatform()) {
                 throw UnsupportedOperationException("Unreviewed Settings contract")
             }
             val preference = DexSymbols.findClass("androidx.preference.Preference", false, loader)
@@ -94,12 +93,14 @@ class DeveloperAnimationHooks {
                         preference,
                         Any::class.java,
                     )
-                val selected = DeveloperAnimationHooks.field(owner, "mPreference")
+                val selected = requireNotNull(DeveloperAnimationHooks.field(owner, "mPreference"))
                 val manager = DeveloperAnimationHooks.field(owner, "mWindowManager")
                 val read =
                     manager!!
                         .getType()
                         .compatibleMethod("getAnimationScale", Int::class.javaPrimitiveType)
+                check(update.returnType == Void.TYPE && changed.returnType == Boolean::class.javaPrimitiveType)
+                check(preference.isAssignableFrom(selected.type) && read.returnType == Float::class.javaPrimitiveType)
                 hooks.add(
                     ModernHook.hookMethod(
                         update,
@@ -108,7 +109,7 @@ class DeveloperAnimationHooks {
                                 if (failed || call.hasThrowable()) return
                                 try {
                                     val owner = call.thisObject ?: return
-                                    val item = selected!!.get(owner) ?: return
+                                    val item = selected.get(owner) ?: return
                                     if (DeveloperAnimationHooks.KEYS!![index] != access.key.invoke(item)) return
                                     if (configObserver == null) startConfig(context)
                                     val binding = bindings[item]?.takeIf { it.controller.get() === owner }

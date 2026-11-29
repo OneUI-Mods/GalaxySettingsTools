@@ -12,16 +12,10 @@ import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 
 internal object EdgePanelNightModeHooks {
-    private const val LAUNCHER_VERSION = 1800705053L
-
     fun install(app: Application, loader: ClassLoader): Boolean {
         val sdk = Build.VERSION.SDK_INT
-        if (sdk != 37 || Build.DISPLAY != HookEntry.SUPPORTED_BUILD) return false
+        if (!HookEntry.supportsPlatform(sdk)) return false
         try {
-            @Suppress("DEPRECATION")
-            val version = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
-            if (version != LAUNCHER_VERSION) return false
-
             val service = loader.loadClass(
                 "com.samsung.app.honeyspace.edge.edgepanel.app.CocktailBarService",
             )

@@ -17,6 +17,8 @@ internal object NavigationOverlayNotifications {
         val lastConfig = controller.getDeclaredField("lastConfig").apply { isAccessible = true }
         val configurationChanged = controller.getDeclaredMethod("onConfigurationChanged", Configuration::class.java)
         val notificationThemeChanged = notifications.getDeclaredMethod("onThemeChanged")
+        check(Context::class.java.isAssignableFrom(context.type) && lastConfig.type == Configuration::class.java)
+        check(configurationChanged.returnType == Void.TYPE && notificationThemeChanged.returnType == Void.TYPE)
         val assets = NavigationOverlayAssets(loader)
         val initialPaths = assets.paths(app)
         val previousPaths = WeakHashMap<Any, List<String>>()

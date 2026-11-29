@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -43,7 +42,7 @@ internal class StockSettingsStartupHooks {
     }
 
     fun install(loader: ClassLoader, settingsVersion: Long) {
-        if (Build.VERSION.SDK_INT != 37 || Build.DISPLAY != HookEntry.SUPPORTED_BUILD || settingsVersion != 37L) return
+        if (!HookEntry.supportsPlatform() || settingsVersion != 37L) return
         accountProfile = StockSettingsAccountProfileHooks(main).takeIf { it.install(loader) }
         val queries = StockSettingsCategoryQueries()
         if (queries.install(loader)) categoryQueries = queries else queries.close()
