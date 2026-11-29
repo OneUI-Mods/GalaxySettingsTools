@@ -1,6 +1,6 @@
 <resources>
   <string name="scope_settings">Developer animation scales</string>
-  <string name="animation_scale_note">Set the three animation scales in Developer options in steps of 0.01. Add Settings to the Vector scope, then reopen Settings. This feature currently supports Android 17 / One UI 9 BZI9. OFF restores the standard selector without resetting saved scales.</string>
+  <string name="animation_scale_note">Adjust the three developer animation scales in 0.01 increments.</string>
   <string name="open_developer_options">Open Developer options</string>
   <string name="animation_scale_hint">0.00–10.00×, in steps of 0.01. Smaller values are faster; 0 turns animations off. Changes apply only after saving.</string>
   <string name="animation_scale_decrease">Decrease by 0.01</string>

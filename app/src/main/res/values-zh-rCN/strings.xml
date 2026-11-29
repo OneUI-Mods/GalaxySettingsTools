@@ -1,6 +1,6 @@
 <resources>
   <string name="scope_settings">开发者动画缩放</string>
-  <string name="animation_scale_note">以0.01为单位设置开发者选项中的三种动画缩放。请将设置添加到Vector作用域并重新打开设置。此功能支持Android 17 / One UI 9 BZI9。关闭后恢复原有选择界面并保留已保存的缩放值。</string>
+  <string name="animation_scale_note">可在开发者选项中以 0.01 为步长调整三种动画缩放倍率。</string>
   <string name="open_developer_options">打开开发者选项</string>
   <string name="animation_scale_hint">可设置0.00至10.00倍，步长0.01。数值越小速度越快，0表示关闭动画。保存后才会生效。</string>
   <string name="animation_scale_decrease">减少0.01</string>

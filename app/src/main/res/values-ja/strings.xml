@@ -1,6 +1,6 @@
 <resources>
   <string name="scope_settings">開発者向けアニメーション倍率</string>
-  <string name="animation_scale_note">開発者向けオプションの3種類の倍率を0.01刻みで設定します。Vectorの対象に「設定」を追加し、設定アプリを開き直してください。この機能はAndroid 17 / One UI 9 BZI9に対応します。OFFでは保存値を保ったまま標準の選択画面へ戻ります。</string>
+  <string name="animation_scale_note">開発者向けオプションの3種類の倍率を0.01刻みで設定できます。</string>
   <string name="open_developer_options">開発者向けオプションを開く</string>
   <string name="animation_scale_hint">0.00〜10.00倍を0.01刻みで指定できます。小さいほど速く、0でアニメーションを無効にします。保存するまで反映しません。</string>
   <string name="animation_scale_decrease">0.01下げる</string>
