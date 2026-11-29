@@ -16,8 +16,8 @@ android {
         applicationId = "dev.ryuya.galaxysettingstools"
         minSdk = 37
         targetSdk = 37
-        versionCode = 20
-        versionName = "0.1.19"
+        versionCode = 22
+        versionName = "0.1.21"
     }
     buildFeatures { buildConfig = true }
     if (!signingProperties.isEmpty) {

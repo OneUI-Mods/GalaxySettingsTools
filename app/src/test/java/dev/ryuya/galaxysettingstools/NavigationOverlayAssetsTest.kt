@@ -19,6 +19,18 @@ class NavigationOverlayAssetsTest {
     }
 
     @Test
+    fun allowsAssetChangesWithWindowOnlyUpdatesToUseTheStockGeometryCallbacks() {
+        val assets = NavigationOverlayAssets.CONFIG_ASSETS_PATHS
+        val window = NavigationOverlayAssets.CONFIG_WINDOW_CONFIGURATION
+        assertTrue(NavigationOverlayAssets.isNavigationThemeOnly(assets))
+        assertTrue(NavigationOverlayAssets.isNavigationThemeOnly(assets or window))
+        assertFalse(NavigationOverlayAssets.isNavigationThemeOnly(window))
+        assertFalse(NavigationOverlayAssets.isNavigationThemeOnly(assets or window or 0x0200)) // UI mode
+        assertFalse(NavigationOverlayAssets.isNavigationThemeOnly(assets or 0x0400)) // Screen size
+        assertFalse(NavigationOverlayAssets.isNavigationThemeOnly(assets or 0x10000)) // Samsung theme
+    }
+
+    @Test
     fun keepsStockBehaviorWhenAnotherResourceChanges() {
         val before = listOf(framework, gestures, theme)
         assertFalse(NavigationOverlayAssets.changedOnlyNavigation(before, listOf(framework, buttons)))

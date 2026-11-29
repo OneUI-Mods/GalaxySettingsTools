@@ -31,8 +31,17 @@ internal object NavigationOverlayNotifications {
                 val current = assets.paths(context.get(owner) as Context)
                 previousPaths[owner] = current
                 val last = lastConfig.get(owner) as Configuration
-                last.diff(next) == NavigationOverlayAssets.CONFIG_ASSETS_PATHS &&
-                    NavigationOverlayAssets.changedOnlyNavigation(old, current)
+                val change = last.diff(next)
+                val overlaysOnly = NavigationOverlayAssets.changedOnlyNavigation(old, current)
+                if (NavigationOverlayAssets.isNavigationThemeOnly(change) && overlaysOnly) {
+                    true
+                } else {
+                    if (old != current && change and NavigationOverlayAssets.CONFIG_ASSETS_PATHS != 0) {
+                        HookEntry.log("NAVIGATION_THEME_STOCK change=0x" +
+                            change.toUInt().toString(16) + " navigationAssetsOnly=" + overlaysOnly)
+                    }
+                    false
+                }
             }.getOrDefault(false)
             val outer = navigationOnly
             navigationOnly = skipReinflate
@@ -44,7 +53,8 @@ internal object NavigationOverlayNotifications {
         }
         ModernHook.aroundMethod(notificationThemeChanged) { chain ->
             if (!navigationOnly || Looper.myLooper() !== main) return@aroundMethod chain.proceed()
-            // Navigation dimensions and insets still update through the other stock callbacks.
+            // Only suppress the synthetic theme callback. Window bounds, insets and
+            // navigation geometry are still delivered through the stock listeners.
             HookEntry.log("NAVIGATION_ONLY_NOTIFICATION_REINFLATE_SKIPPED")
             null
         }

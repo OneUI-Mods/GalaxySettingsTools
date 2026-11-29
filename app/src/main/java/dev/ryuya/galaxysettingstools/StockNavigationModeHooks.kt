@@ -41,6 +41,7 @@ internal class StockNavigationModeHooks {
         )
         val setGesture = selector.getDeclaredMethod("setGestureMode")
         val relaunch = NavigationSettingsRelaunch.install(app, loader)
+        NavigationPreviewResources.install(loader, selector)
         val main = Looper.getMainLooper()
         val mainHandler = Handler(main)
         val walletWorker = runCatching {

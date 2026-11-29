@@ -15,8 +15,17 @@ internal class NavigationOverlayAssets(loader: ClassLoader) {
         return assets.map { assetName.invoke(it) as String }
     }
 
+    fun sourceForCookie(assets: AssetManager, cookie: Int): String? {
+        val source = (apkAssets.invoke(assets) as Array<*>).getOrNull(cookie - 1) ?: return null
+        return assetName.invoke(source) as? String
+    }
+
     companion object {
         const val CONFIG_ASSETS_PATHS = Int.MIN_VALUE
+        const val CONFIG_WINDOW_CONFIGURATION = 0x20000000
+
+        fun isNavigationThemeOnly(change: Int): Boolean =
+            (change and CONFIG_WINDOW_CONFIGURATION.inv()) == CONFIG_ASSETS_PATHS
 
         fun changedOnlyNavigation(before: List<String>, after: List<String>): Boolean {
             val old = before.singleOrNull(NAVIGATION_OVERLAYS::contains) ?: return false
