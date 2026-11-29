@@ -19,7 +19,9 @@ import android.view.animation.Animation
 import android.view.animation.AnimationUtils
 import java.util.concurrent.atomic.AtomicReference
 
-internal class NightModeTransitionHooks private constructor() {
+internal class NightModeTransitionHooks private constructor(
+    private val fadeStarted: (Int) -> Unit,
+) {
     private data class NightChange(val uiMode: Int, val deadline: Long)
 
     private class Start(val handler: Any, val change: Any, val night: NightChange) {
@@ -160,6 +162,7 @@ internal class NightModeTransitionHooks private constructor() {
                 override fun onAnimationStart(animation: Animator) {
                     animationHandler = Handler(checkNotNull(Looper.myLooper()))
                     HookEntry.log("NIGHT_MODE_SNAPSHOT_CROSSFADE")
+                    fadeStarted(fade.target)
                 }
 
                 override fun onAnimationEnd(animation: Animator) {
@@ -279,8 +282,8 @@ internal class NightModeTransitionHooks private constructor() {
         private const val FLAG_IS_DISPLAY = 32
         private const val THEME_FADE_MS = 32L
 
-        fun install(app: Context, loader: ClassLoader): NightModeTransitionHooks? = runCatching {
-            NightModeTransitionHooks().apply {
+        fun install(app: Context, loader: ClassLoader, fadeStarted: (Int) -> Unit): NightModeTransitionHooks? = runCatching {
+            NightModeTransitionHooks(fadeStarted).apply {
                 hook(loader)
                 registerCues(app, loader, checkNotNull(SystemUiHookScopes.bound()))
             }

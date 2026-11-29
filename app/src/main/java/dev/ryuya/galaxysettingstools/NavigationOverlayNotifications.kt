@@ -21,7 +21,8 @@ internal object NavigationOverlayNotifications {
         val initialPaths = assets.paths(app)
         val previousPaths = WeakHashMap<Any, List<String>>()
         val fragments = NavigationFragmentReload.install(loader)
-        val nightMode = NightModeTransitionHooks.install(app, loader)
+        val nightNavigation = NightModeNavigationRefresh.install(loader)
+        val nightMode = NightModeTransitionHooks.install(app, loader) { nightNavigation?.fadeStarted(it) }
         val nightNotifications = NightModeNotificationHooks.install(loader)
         val nightVolume = NightModeVolumePanelHooks.install(app, loader)
         val quickPanel = NightModeQuickPanelHooks.install(loader)
@@ -34,10 +35,11 @@ internal object NavigationOverlayNotifications {
             val owner = chain.thisObject
             val next = chain.args[0] as? Configuration
             if (owner == null || next == null || Looper.myLooper() !== main) return@aroundMethod chain.proceed()
+            var nightUiMode = 0
             val previousNavigationConfig = runCatching {
                 val last = lastConfig.get(owner) as Configuration
                 val change = last.diff(next)
-                val nightUiMode = if (change == ActivityInfo.CONFIG_UI_MODE &&
+                nightUiMode = if (change == ActivityInfo.CONFIG_UI_MODE &&
                     (last.uiMode xor next.uiMode) == Configuration.UI_MODE_NIGHT_MASK
                 ) next.uiMode else 0
                 nightMode?.configurationChanged(change, nightUiMode)
@@ -64,9 +66,11 @@ internal object NavigationOverlayNotifications {
             fragments?.configurationChanged(previousNavigationConfig, next)
             val outer = navigationOnly
             navigationOnly = previousNavigationConfig != null
+            val previousNight = nightNavigation?.setConfigurationMode(nightUiMode)
             try {
                 chain.proceed()
             } finally {
+                if (previousNight != null) nightNavigation.setConfigurationMode(previousNight)
                 navigationOnly = outer
             }
         }

@@ -12,6 +12,7 @@ import java.lang.reflect.Method
 internal class NightModeQuickPanelHooks private constructor() {
     private data class Deferred(
         val callback: Method,
+        val receiver: Any,
         val configuration: Configuration,
         val observer: ViewTreeObserver,
         val preDraw: ViewTreeObserver.OnPreDrawListener,
@@ -44,7 +45,7 @@ internal class NightModeQuickPanelHooks private constructor() {
         replaying = true
         Trace.beginSection("SettingsTools#refreshHiddenQuickPanel")
         try {
-            update.callback.invoke(owner, update.configuration)
+            update.callback.invoke(update.receiver, update.configuration)
             HookEntry.log("NIGHT_MODE_QUICK_PANEL_REFRESHED " + owner.javaClass.simpleName + " " + reason)
         } catch (failure: ReflectiveOperationException) {
             HookEntry.log("NIGHT_MODE_QUICK_PANEL_REFRESH_FAILED " + failure.javaClass.simpleName)
@@ -56,6 +57,34 @@ internal class NightModeQuickPanelHooks private constructor() {
 
     private fun refreshAll() {
         for (owner in pending.keys.toList()) refresh(owner, "deferred")
+    }
+
+    private fun matchesNightChange(configuration: Configuration): Boolean =
+        nightUiMode != 0 && configuration.uiMode == nightUiMode &&
+            SystemClock.uptimeMillis() <= expiresAt
+
+    private fun defer(
+        owner: Any,
+        receiver: Any,
+        callback: Method,
+        configuration: Configuration,
+        view: View,
+        visible: () -> Boolean,
+    ): Boolean {
+        val observer = view.viewTreeObserver
+        if (!observer.isAlive) return false
+        val listener = ViewTreeObserver.OnPreDrawListener {
+            if (visible()) refresh(owner, "visible")
+            true
+        }
+        pending[owner] = Deferred(callback, receiver, Configuration(configuration), observer, listener)
+        observer.addOnPreDrawListener(listener)
+        if (pending.size == 1 && !handler.postDelayed(timeout, NightModeTransitionHooks.HIDDEN_REFRESH_TIMEOUT_MS)) {
+            discard(owner)
+            return false
+        }
+        HookEntry.log("NIGHT_MODE_QUICK_PANEL_DEFERRED " + owner.javaClass.simpleName)
+        return true
     }
 
     private fun hook(loader: ClassLoader) {
@@ -79,25 +108,12 @@ internal class NightModeQuickPanelHooks private constructor() {
             val configuration = chain.args[0] as Configuration
             val view = getView.invoke(owner) as? View
             discard(owner)
-            if (nightUiMode == 0 || configuration.uiMode != nightUiMode ||
-                SystemClock.uptimeMillis() > expiresAt || view == null ||
+            if (!matchesNightChange(configuration) || view == null ||
                 !view.isAttachedToWindow || view.isShown || listening.getBoolean(owner) || expanded.getBoolean(owner)
             ) return@aroundMethod chain.proceed()
 
-            val observer = view.viewTreeObserver
-            if (!observer.isAlive) return@aroundMethod chain.proceed()
-            val listener = ViewTreeObserver.OnPreDrawListener {
-                if (view.isShown) refresh(owner, "visible")
-                true
-            }
-            pending[owner] = Deferred(callback, Configuration(configuration), observer, listener)
-            observer.addOnPreDrawListener(listener)
-            if (pending.size == 1 && !handler.postDelayed(timeout, NightModeTransitionHooks.HIDDEN_REFRESH_TIMEOUT_MS)) {
-                discard(owner)
-                return@aroundMethod chain.proceed()
-            }
-            HookEntry.log("NIGHT_MODE_QUICK_PANEL_DEFERRED " + owner.javaClass.simpleName)
-            null
+            if (defer(owner, owner, callback, configuration, view, view::isShown)) null
+            else chain.proceed()
         }
 
         for (method in exposure) ModernHook.aroundMethod(method) { chain ->
@@ -111,12 +127,59 @@ internal class NightModeQuickPanelHooks private constructor() {
             chain.proceed()
         }
 
+        runCatching { hookPanelLayout(loader) }.onFailure {
+            HookEntry.log("NIGHT_MODE_PANEL_LAYOUT_UNAVAILABLE " + it.javaClass.simpleName)
+        }
+
         ModernHook.onGenerationRetired {
             if (Looper.myLooper() === main) refreshAll() else handler.post(timeout)
         }
     }
 
+    private fun hookPanelLayout(loader: ClassLoader) {
+        val controller = loader.loadClass("com.android.systemui.shade.NotificationPanelViewController")
+        val listener = loader.loadClass(controller.name + "\$ConfigurationListener")
+        val parent = listener.getDeclaredField("this\$0").apply { isAccessible = true }
+        val viewField = controller.getDeclaredField("mView").apply { isAccessible = true }
+        val state = controller.getDeclaredField("mBarState").apply { isAccessible = true }
+        val expanded = controller.getDeclaredMethod("isExpanded")
+        val configure = listener.getDeclaredMethod("onConfigChanged", Configuration::class.java)
+            .apply { isAccessible = true }
+        val tracking = controller.getDeclaredMethod("onTrackingStarted")
+        val height = controller.getDeclaredMethod("setExpandedHeightInternal", Float::class.javaPrimitiveType)
+
+        fun visible(owner: Any): Boolean = state.getInt(owner) != BAR_STATE_SHADE || expanded.invoke(owner) != false
+
+        ModernHook.aroundMethod(configure) { chain ->
+            if (Looper.myLooper() !== main || replaying) return@aroundMethod chain.proceed()
+            val receiver = chain.thisObject ?: return@aroundMethod chain.proceed()
+            val owner = parent.get(receiver) ?: return@aroundMethod chain.proceed()
+            val configuration = chain.args[0] as Configuration
+            val view = viewField.get(owner) as? View
+            discard(owner)
+            if (!matchesNightChange(configuration) || view?.isAttachedToWindow != true || visible(owner)) {
+                return@aroundMethod chain.proceed()
+            }
+
+            // This callback reloads dimensions for the closed shade and keyguard. Preserve
+            // the stock update before expansion, including a heads-up notification or lockscreen.
+            if (defer(owner, receiver, configure, configuration, view) { visible(owner) }) null
+            else chain.proceed()
+        }
+        ModernHook.aroundMethod(tracking) { chain ->
+            if (Looper.myLooper() === main) chain.thisObject?.let { refresh(it, "tracking") }
+            chain.proceed()
+        }
+        ModernHook.aroundMethod(height) { chain ->
+            if (Looper.myLooper() === main && (chain.args[0] as Float) > 0f) {
+                chain.thisObject?.let { refresh(it, "opening") }
+            }
+            chain.proceed()
+        }
+    }
+
     companion object {
+        private const val BAR_STATE_SHADE = 0
 
         fun install(loader: ClassLoader): NightModeQuickPanelHooks? = runCatching {
             NightModeQuickPanelHooks().apply { hook(loader) }

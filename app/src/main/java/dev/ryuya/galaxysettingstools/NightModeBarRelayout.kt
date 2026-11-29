@@ -30,7 +30,8 @@ internal object NightModeBarRelayout {
             ) return@aroundMethod chain.proceed()
 
             val params = attributes.get(owner) as WindowManager.LayoutParams
-            if (params.title.toString() != "StatusBar") return@aroundMethod chain.proceed()
+            val title = params.title.toString()
+            if (title != "StatusBar" && title != "NavigationBar0") return@aroundMethod chain.proceed()
             val view = rootView.get(owner) as? View ?: return@aroundMethod chain.proceed()
             if (!view.isAttachedToWindow || view.display?.displayId != Display.DEFAULT_DISPLAY) {
                 return@aroundMethod chain.proceed()
@@ -50,11 +51,11 @@ internal object NightModeBarRelayout {
                 // Keep the configuration dispatch, ViewRoot layout, insets and draw report.
                 // An identical bar window does not need another forced relayout to change colors.
                 forceRelayout.setBoolean(owner, false)
-                HookEntry.log("NIGHT_MODE_STATUS_BAR_RELAYOUT_SKIPPED")
+                HookEntry.log("NIGHT_MODE_BAR_RELAYOUT_SKIPPED " + title)
             }
             result
         }
     }.onFailure {
-        HookEntry.log("NIGHT_MODE_STATUS_BAR_RELAYOUT_UNAVAILABLE " + it.javaClass.simpleName + ": " + it.message)
+        HookEntry.log("NIGHT_MODE_BAR_RELAYOUT_UNAVAILABLE " + it.javaClass.simpleName + ": " + it.message)
     }
 }
