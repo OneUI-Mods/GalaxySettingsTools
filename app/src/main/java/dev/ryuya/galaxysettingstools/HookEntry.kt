@@ -69,6 +69,7 @@ class HookEntry : XposedModule() {
                 startup.install(loader, info.longVersionCode)
                 sound.install(app, loader)
                 filter.install(loader)
+                StockCameraCutoutHooks.install(loader)
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             editor.reattachControllers(previous)
