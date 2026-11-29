@@ -19,7 +19,7 @@ class HookEntry : XposedModule() {
     private var startHook: ModernHook.Handle? = null
     private var host: Application? = null
     private var runtime: Runtime? = null
-    private var systemUi: SystemUiRuntime? = null
+    private var auxiliary: AuxiliaryRuntime? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         if (applicationClass(param.processName) == null || Build.VERSION.SDK_INT != 37 || Build.DISPLAY != SUPPORTED_BUILD) {
@@ -60,26 +60,31 @@ class HookEntry : XposedModule() {
     ) {
         when (app.packageName) {
             SETTINGS -> installSettings(app, loader, guard, previous, healthDelay)
-            SYSTEM_UI -> installSystemUi(app, loader, guard, healthDelay)
+            SYSTEM_UI, LAUNCHER -> installAuxiliary(app, loader, guard, healthDelay)
             else -> error("Unsupported host")
         }
     }
 
-    private fun installSystemUi(app: Application, loader: ClassLoader, guard: CrashGuard?, healthDelay: Long) {
+    private fun installAuxiliary(app: Application, loader: ClassLoader, guard: CrashGuard?, healthDelay: Long) {
         check(HostStartupGate.unlocked(app))
-        val scope = SystemUiHookScope { log("SYSTEM_UI_RETIRE ${it.javaClass.simpleName}") }
+        val isLauncher = app.packageName == LAUNCHER
+        val scope = SystemUiHookScope { log("AUXILIARY_RETIRE ${it.javaClass.simpleName}") }
         try {
-            check(SystemUiHookScopes.bind(scope) { NavigationOverlayNotifications.install(app, loader) })
+            check(SystemUiHookScopes.bind(scope) {
+                if (isLauncher) EdgePanelNightModeHooks.install(app, loader)
+                else NavigationOverlayNotifications.install(app, loader)
+            })
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
         } catch (failure: Throwable) {
             scope.close()
             throw failure
         }
         val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
-        systemUi = SystemUiRuntime(loader, healthAt)
+        auxiliary = AuxiliaryRuntime(loader, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
-        log("NAVIGATION_SYSTEMUI_READY version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+        val ready = if (isLauncher) "LAUNCHER_HOOKS_READY" else "NAVIGATION_SYSTEMUI_READY"
+        log("$ready version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
     }
 
     private fun installSettings(app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long) {
@@ -135,10 +140,10 @@ class HookEntry : XposedModule() {
 
     override fun onHotReloading(param: HotReloadingParam): Boolean = MainThreadReload.run(main) {
         val settings = runtime
-        val navigation = systemUi
+        val other = auxiliary
         val app = host ?: return@run false
-        val loader = settings?.loader ?: navigation?.loader ?: return@run false
-        val healthAt = settings?.healthAt ?: navigation?.healthAt ?: 0L
+        val loader = settings?.loader ?: other?.loader ?: return@run false
+        val healthAt = settings?.healthAt ?: other?.healthAt ?: 0L
         if (settings != null && (!settings.editor.readyForHotReload() || !settings.startup.readyForHotReload() ||
                 !settings.sound.readyForHotReload() || !settings.filter.readyForHotReload() ||
                 !settings.navigation.readyForHotReload() || !settings.nightMode.readyForHotReload())) return@run false
@@ -149,7 +154,7 @@ class HookEntry : XposedModule() {
                 param.setSavedInstanceState(arrayOf(app, loader, views, healthAt))
             }) return@run false
         runtime = null
-        systemUi = null
+        auxiliary = null
         host = null
         main.removeCallbacksAndMessages(null)
         true
@@ -182,10 +187,11 @@ class HookEntry : XposedModule() {
         val healthAt: Long,
     )
 
-    private data class SystemUiRuntime(val loader: ClassLoader, val healthAt: Long)
+    private data class AuxiliaryRuntime(val loader: ClassLoader, val healthAt: Long)
 
     private fun applicationClass(process: String): String? = when (process) {
         SETTINGS -> "com.android.settings.SettingsApplication"
+        LAUNCHER -> "com.sec.android.app.launcher.LauncherApplication"
         SYSTEM_UI -> if (Process.myUserHandle() == UserHandle.getUserHandleForUid(0)) {
             "com.android.systemui.application.impl.SystemUIApplicationImpl"
         } else null
@@ -193,6 +199,7 @@ class HookEntry : XposedModule() {
     }
 
     companion object {
+        private const val LAUNCHER = "com.sec.android.app.launcher"
         private const val SYSTEM_UI = "com.android.systemui"
         const val SETTINGS = "com.android.settings"
         const val SUPPORTED_BUILD = "CP2A.260605.016.S948QOPU1BZI9"
