@@ -3,6 +3,7 @@ package dev.ryuya.galaxysettingstools
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Looper
 import android.os.SystemClock
@@ -31,13 +32,16 @@ internal class NavigationSettingsRelaunch private constructor(
         private const val NAVIGATION_SETTINGS = "com.samsung.android.settings.navigationbar.NavigationBarSettings"
         private const val NAVIGATION_ACTIVITY = "com.android.settings.Settings\$NavigationBarSettingsActivity"
         private const val INNER_NAVIGATION_ACTIVITY = "com.android.settings.Settings\$NavigationBarSettingsInnerActivity"
+        private const val DISPLAY_ACTIVITY = "com.android.settings.Settings\$DisplaySettingsActivity"
         private const val SHOW_FRAGMENT = ":settings:show_fragment"
         private const val MAX_SWITCH_AGE_MS = 1_500L
 
         // Replace only the activity recreation. ActivityThread still processes pending resource
         // changes and sends the stock relaunch acknowledgement from ActivityRelaunchItem.postExecute.
         @SuppressLint("BlockedPrivateApi", "SoonBlockedPrivateApi")
-        fun install(app: Application, loader: ClassLoader): NavigationSettingsRelaunch? = runCatching {
+        fun install(
+            app: Application, loader: ClassLoader, nightMode: StockNightModeHooks,
+        ): NavigationSettingsRelaunch? = runCatching {
             val state = NavigationSettingsRelaunch(app, NavigationOverlayAssets(loader))
             val thread = loader.loadClass("android.app.ActivityThread")
             val record = loader.loadClass("android.app.ActivityThread\$ActivityClientRecord")
@@ -66,12 +70,26 @@ internal class NavigationSettingsRelaunch private constructor(
                     args[5] !is Configuration || args[6] == null
                 ) return@aroundMethod chain.proceed()
                 val current = activity.get(args[0]) as? Activity ?: return@aroundMethod chain.proceed()
+                if (current.isFinishing || current.isDestroyed || !current.hasWindowFocus() ||
+                    current.display?.displayId != args[7]
+                ) return@aroundMethod chain.proceed()
+
+                val changes = configFlags.getInt(current)
+                if (changes == ActivityInfo.CONFIG_UI_MODE && current.javaClass.name == DISPLAY_ACTIVITY &&
+                    !preserveWindow.getBoolean(args[0]) &&
+                    current.window.peekDecorView()?.isAttachedToWindow == true &&
+                    nightMode.consumeWindowPreservation(app.resources.configuration.uiMode)
+                ) {
+                    // Keep the input channel and surface while Android rebuilds the themed content.
+                    preserveWindow.setBoolean(args[0], true)
+                    HookEntry.log("NIGHT_MODE_DISPLAY_WINDOW_PRESERVED")
+                    return@aroundMethod chain.proceed()
+                }
+
                 val isNavigation = current.javaClass.name == NAVIGATION_ACTIVITY ||
                     current.javaClass.name == INNER_NAVIGATION_ACTIVITY ||
                     current.intent.getStringExtra(SHOW_FRAGMENT) == NAVIGATION_SETTINGS
-                if (!isNavigation || current.isFinishing || current.isDestroyed || !current.hasWindowFocus() ||
-                    current.display?.displayId != args[7] ||
-                    configFlags.getInt(current) != NavigationOverlayAssets.CONFIG_ASSETS_PATHS ||
+                if (!isNavigation || changes != NavigationOverlayAssets.CONFIG_ASSETS_PATHS ||
                     !runCatching(state::hasNavigationChange).getOrDefault(false)
                 ) return@aroundMethod chain.proceed()
 

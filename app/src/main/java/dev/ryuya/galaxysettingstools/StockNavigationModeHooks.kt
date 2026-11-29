@@ -25,7 +25,7 @@ internal class StockNavigationModeHooks {
         Thread(it, "SettingsNavigationMode")
     }
 
-    fun install(app: Application, loader: ClassLoader) = runCatching {
+    fun install(app: Application, loader: ClassLoader, nightMode: StockNightModeHooks) = runCatching {
         val selector = loader.loadClass(
             "com.samsung.android.settings.navigationbar.NavigationBarGesturePreference"
         )
@@ -40,7 +40,7 @@ internal class StockNavigationModeHooks {
             "onCheckedChanged", CompoundButton::class.java, Boolean::class.javaPrimitiveType
         )
         val setGesture = selector.getDeclaredMethod("setGestureMode")
-        val relaunch = NavigationSettingsRelaunch.install(app, loader)
+        val relaunch = NavigationSettingsRelaunch.install(app, loader, nightMode)
         NavigationPreviewResources.install(loader, selector)
         val main = Looper.getMainLooper()
         val mainHandler = Handler(main)

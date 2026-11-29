@@ -1,7 +1,10 @@
 package dev.ryuya.galaxysettingstools
 
+import android.app.Application
 import android.app.UiModeManager
+import android.content.res.Configuration
 import android.os.Looper
+import android.os.SystemClock
 import android.os.Trace
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -17,7 +20,20 @@ internal class StockNightModeHooks {
         Thread(it, "SettingsNightMode")
     }
 
-    fun install(loader: ClassLoader) = runCatching {
+    private var expectedWindowMode = Configuration.UI_MODE_NIGHT_UNDEFINED
+    private var windowExpiresAt = 0L
+
+    fun consumeWindowPreservation(uiMode: Int): Boolean {
+        if (expectedWindowMode == Configuration.UI_MODE_NIGHT_UNDEFINED ||
+            SystemClock.uptimeMillis() > windowExpiresAt ||
+            (uiMode and Configuration.UI_MODE_NIGHT_MASK) != expectedWindowMode
+        ) return false
+
+        expectedWindowMode = Configuration.UI_MODE_NIGHT_UNDEFINED
+        return true
+    }
+
+    fun install(app: Application, loader: ClassLoader) = runCatching {
         val callback = loader.loadClass(
             "com.samsung.android.settings.display.controller.SecDarkModePreferenceController\$1"
         )
@@ -54,7 +70,16 @@ internal class StockNightModeHooks {
 
             // The stock callback chooses the manual or scheduled path and handles its own UI.
             manualRequest = null
-            if (enqueue(request)) null else chain.proceed()
+            val desired = if (request.mode == UiModeManager.MODE_NIGHT_YES) {
+                Configuration.UI_MODE_NIGHT_YES
+            } else {
+                Configuration.UI_MODE_NIGHT_NO
+            }
+            val current = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            if (!enqueue(request)) return@aroundMethod chain.proceed()
+            expectedWindowMode = if (current != desired) desired else Configuration.UI_MODE_NIGHT_UNDEFINED
+            windowExpiresAt = SystemClock.uptimeMillis() + 1_000L
+            null
         }
         ModernHook.deoptimize(run)
     }.onFailure {

@@ -105,8 +105,8 @@ class HookEntry : XposedModule() {
                 sound.install(app, loader)
                 filter.install(loader)
                 StockCameraCutoutHooks.install(loader)
-                navigation.install(app, loader)
-                nightMode.install(loader)
+                navigation.install(app, loader, nightMode)
+                nightMode.install(app, loader)
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             editor.reattachControllers(previous)
