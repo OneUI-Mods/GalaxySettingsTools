@@ -20,6 +20,7 @@ internal object NavigationOverlayNotifications {
         val initialPaths = assets.paths(app)
         val previousPaths = WeakHashMap<Any, List<String>>()
         val fragments = NavigationFragmentReload.install(loader)
+        val nightMode = NightModeTransitionHooks.install(loader)
         val main = Looper.getMainLooper()
         var navigationOnly = false
 
@@ -28,10 +29,11 @@ internal object NavigationOverlayNotifications {
             val next = chain.args[0] as? Configuration
             if (owner == null || next == null || Looper.myLooper() !== main) return@aroundMethod chain.proceed()
             val previousNavigationConfig = runCatching {
+                val last = lastConfig.get(owner) as Configuration
+                nightMode?.configurationChanged(last, next)
                 val old = previousPaths[owner] ?: initialPaths
                 val current = assets.paths(context.get(owner) as Context)
                 previousPaths[owner] = current
-                val last = lastConfig.get(owner) as Configuration
                 val change = last.diff(next)
                 val overlaysOnly = NavigationOverlayAssets.changedOnlyNavigation(old, current)
                 if (NavigationOverlayAssets.isNavigationThemeOnly(change) && overlaysOnly) {

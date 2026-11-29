@@ -91,11 +91,13 @@ class HookEntry : XposedModule() {
         val sound = SoundPlaybackSettingsHook()
         val filter = StockAppsFilterHooks()
         val navigation = StockNavigationModeHooks()
+        val nightMode = StockNightModeHooks()
         scope.onRetire(editor::close)
         scope.onRetire(startup::close)
         scope.onRetire(sound::close)
         scope.onRetire(filter::close)
         scope.onRetire(navigation::close)
+        scope.onRetire(nightMode::close)
         try {
             SystemUiHookScopes.bind(scope) {
                 editor.install(app, loader, info.versionName)
@@ -104,6 +106,7 @@ class HookEntry : XposedModule() {
                 filter.install(loader)
                 StockCameraCutoutHooks.install(loader)
                 navigation.install(app, loader)
+                nightMode.install(loader)
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             editor.reattachControllers(previous)
@@ -114,7 +117,7 @@ class HookEntry : XposedModule() {
             throw failure
         }
         val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
-        runtime = Runtime(loader, editor, startup, sound, filter, navigation, healthAt)
+        runtime = Runtime(loader, editor, startup, sound, filter, navigation, nightMode, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
         // The manager's status does not need to start its provider during Settings' first frame.
@@ -138,7 +141,7 @@ class HookEntry : XposedModule() {
         val healthAt = settings?.healthAt ?: navigation?.healthAt ?: 0L
         if (settings != null && (!settings.editor.readyForHotReload() || !settings.startup.readyForHotReload() ||
                 !settings.sound.readyForHotReload() || !settings.filter.readyForHotReload() ||
-                !settings.navigation.readyForHotReload())) return@run false
+                !settings.navigation.readyForHotReload() || !settings.nightMode.readyForHotReload())) return@run false
         if (!SystemUiHookScopes.tryRetire {
                 val views = settings?.let {
                     (it.editor.liveControllers().asList() + it.sound.liveState() + it.filter.liveState()).toTypedArray()
@@ -175,6 +178,7 @@ class HookEntry : XposedModule() {
         val sound: SoundPlaybackSettingsHook,
         val filter: StockAppsFilterHooks,
         val navigation: StockNavigationModeHooks,
+        val nightMode: StockNightModeHooks,
         val healthAt: Long,
     )
 
