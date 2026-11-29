@@ -130,6 +130,7 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
     private fun Class<*>.field(name: String): Field = getDeclaredField(name).apply { isAccessible = true }
 
     private companion object {
+        // More concurrent reads did not shorten the longest StorageStats call on the supported Galaxy.
         const val CONCURRENCY = 2
     }
 }
