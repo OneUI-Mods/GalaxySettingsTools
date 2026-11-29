@@ -41,7 +41,8 @@ internal class NativeAppPlaybackList(
         val filterConfirm = loader.loadClass(adapter.name + "\$6")
         val holder = loader.loadClass("com.android.settings.applications.manageapplications.ApplicationViewHolder")
         val viewHolder = loader.loadClass("androidx.recyclerview.widget.RecyclerView\$ViewHolder")
-        val entry = loader.loadClass("com.android.settingslib.applications.ApplicationsState\$AppEntry")
+        val applicationsState = loader.loadClass("com.android.settingslib.applications.ApplicationsState")
+        val entry = loader.loadClass(applicationsState.name + "\$AppEntry")
         val builder = loader.loadClass("androidx.appcompat.app.AlertDialog\$Builder")
         val fragment = loader.loadClass("androidx.fragment.app.Fragment")
         val registry = loader.loadClass("com.android.settings.applications.manageapplications.AppFilterRegistry")
@@ -49,6 +50,10 @@ internal class NativeAppPlaybackList(
         val arguments = fragment.getMethod("getArguments")
         val parent = adapter.field("mManageApplications")
         val apps = screen.field("mApplications")
+        val sessionField = adapter.field("mSession")
+        val inventoryField = adapter.field("mState")
+        val inventoryLock = applicationsState.field("mEntriesMap")
+        val sessionFlags = sessionField.type.field("mFlags")
         val menu = screen.field("mOptionsMenu")
         val showPref = adapter.field("mPrefVisible")
         val filter = screen.field("mFilter")
@@ -73,6 +78,22 @@ internal class NativeAppPlaybackList(
         fun marked(value: Any?) = value != null && matches(activity.invoke(value) as? Activity)
         fun markedAdapter(value: Any?) = value != null && adapters.containsKey(value)
         val applyingFilterMenu = ThreadLocal<Boolean>()
+
+        fun skipStorageSizes(value: Any) {
+            val session = sessionField.get(value) ?: return
+            val inventory = inventoryField.get(value) ?: return
+            val lock = inventoryLock.get(inventory) ?: return
+            val changed = synchronized(lock) {
+                val flags = sessionFlags.getInt(session)
+                val updated = flags and REQUEST_STORAGE_SIZES.inv()
+                if (updated == flags) false else {
+                    sessionFlags.setInt(session, updated)
+                    true
+                }
+            }
+            if (changed) HookEntry.log("APP_PLAYBACK_STORAGE_SCAN_SKIPPED")
+        }
+
 
         val getTitle = screen.method("getTitleResId", Intent::class.java, Bundle::class.java)
         val create = screen.method("onCreate", Bundle::class.java)
@@ -135,6 +156,8 @@ internal class NativeAppPlaybackList(
             if (!marked(target)) return@after
             val hostAdapter = apps.get(target) ?: return@after
             showPref.setBoolean(hostAdapter, false)
+            // This screen exposes name and date sorting, without the storage-size sort.
+            skipStorageSizes(hostAdapter)
             adapters[hostAdapter] = Unit
         }
         around(setPrefVisible) { chain ->
@@ -222,6 +245,7 @@ internal class NativeAppPlaybackList(
         isDialogShowing = { value -> (sortDialog.get(value) as? Dialog)?.isShowing == true }
         resumeAdapter = { value ->
             if (adapter.isInstance(value) && marked(parent.get(value))) {
+                skipStorageSizes(value)
                 adapters[value] = Unit
                 notifyData.invoke(value)
             }
@@ -287,6 +311,7 @@ internal class NativeAppPlaybackList(
             intent.component?.className == SUB_SETTINGS && intent.getBooleanExtra(KEY, false) &&
                 intent.getStringExtra(SHOW_FRAGMENT) == PROFILE_FRAGMENT
 
+        private const val REQUEST_STORAGE_SIZES = 4
         private val FILTERS = mapOf("ALL" to 4, "ENABLED" to 5, "DISABLED" to 7, "INSTALLED" to 31)
         private val SORTS = mapOf("NAME" to 0, "LAST_USED" to 2, "LAST_UPDATED" to 3)
     }
