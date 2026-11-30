@@ -55,20 +55,34 @@ internal object SettingsFeatureContracts {
         return matches.single()
     }
 
-    fun installerFilter(loader: ClassLoader) = verify(loader,
-        owner("com.android.settingslib.applications.ApplicationsState",
-            "static FILTER_INSTALLED_APP_BY_USER:Lcom/android/settingslib/applications/ApplicationsState\$8;",
-        ),
-        owner("com.android.settingslib.applications.ApplicationsState\$30",
-            "\$r8\$classId:I",
-            "mUnknownSourcePackageInfos:Ljava/lang/Object;",
-            "mUnknownSourcePackageNames:Ljava/lang/Object;",
-        ),
-        owner("com.android.settings.applications.manageapplications.ManageApplications\$ApplicationsAdapter",
-            "mAppFilter:Lcom/android/settings/applications/manageapplications/AppFilterItem;",
-            "mCompositeFilter:Lcom/android/settingslib/applications/ApplicationsState\$AppFilter;",
-        ),
-    )
+    fun installerFilter(loader: ClassLoader) {
+        val stateName = "com.android.settingslib.applications.ApplicationsState"
+        val appFilter = loader.loadClass("$stateName\$AppFilter")
+        val installed = loader.loadClass(stateName).getDeclaredField("FILTER_INSTALLED_APP_BY_USER")
+        check(Modifier.isStatic(installed.modifiers) && appFilter.isAssignableFrom(installed.type)) {
+            "Installed app filter type does not match: " + installed.type.name
+        }
+        // One UI 7 and later use differently numbered classes for this stock predicate.
+        check(installed.type.name in setOf("$stateName\$8", "$stateName\$9")) {
+            "Unrecognized installed app filter: " + installed.type.name
+        }
+
+        verify(loader,
+            owner("$stateName\$30",
+                "\$r8\$classId:I",
+                "mUnknownSourcePackageInfos:Ljava/lang/Object;",
+                "mUnknownSourcePackageNames:Ljava/lang/Object;",
+                "filterApp(Lcom/android/settingslib/applications/ApplicationsState\$AppEntry;)Z",
+            ),
+            owner("com.android.settings.applications.manageapplications.AppFilterItem",
+                "mFilter:Lcom/android/settingslib/applications/ApplicationsState\$AppFilter;",
+            ),
+            owner("com.android.settings.applications.manageapplications.ManageApplications\$ApplicationsAdapter",
+                "mAppFilter:Lcom/android/settings/applications/manageapplications/AppFilterItem;",
+                "mCompositeFilter:Lcom/android/settingslib/applications/ApplicationsState\$AppFilter;",
+            ),
+        )
+    }
 
     fun storageDeferral(loader: ClassLoader) = verify(loader,
         owner("com.android.settings.applications.manageapplications.ManageApplications",

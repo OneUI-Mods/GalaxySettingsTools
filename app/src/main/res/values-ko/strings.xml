@@ -24,5 +24,5 @@
   <string name="status_ready">설정 앱에 적용됨</string>
   <string name="status_waiting">설정 앱에 적용 대기 중</string>
     <string name="stock_size_partial">일부 앱의 저장공간을 계산하는 중…</string>
-  <string name="module_note_android16">Vector에서 설정 앱에 이 모듈을 활성화하세요.</string>
+  <string name="module_note_settings_only">Vector에서 설정 앱에 이 모듈을 활성화하세요.</string>
 </resources>

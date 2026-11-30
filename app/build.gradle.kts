@@ -14,10 +14,10 @@ android {
     buildToolsVersion = "37.0.0"
     defaultConfig {
         applicationId = "dev.ryuya.galaxysettingstools"
-        minSdk = 36
+        minSdk = 35
         targetSdk = 37
-        versionCode = 66
-        versionName = "0.1.65"
+        versionCode = 67
+        versionName = "0.1.66"
     }
     buildFeatures { buildConfig = true }
     if (!signingProperties.isEmpty) {

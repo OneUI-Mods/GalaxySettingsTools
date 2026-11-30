@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
@@ -21,8 +22,10 @@ internal class AppPlaybackOps(private val context: Context) {
         String::class.java, Int::class.javaPrimitiveType,
     )
 
-    fun read(info: ApplicationInfo): Int =
-        manager.checkOpRawNoThrow(OP, info.uid, info.packageName, null)
+    fun read(info: ApplicationInfo): Int {
+        if (Build.VERSION.SDK_INT < 36) throw UnsupportedOperationException("App playback operations require API 36")
+        return manager.checkOpRawNoThrow(OP, info.uid, info.packageName, null)
+    }
 
     @SuppressLint("MissingPermission")
     fun set(info: ApplicationInfo, mode: Int): Int {

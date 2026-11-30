@@ -53,9 +53,9 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
         }
         val sound = requireViewById<View>(R.id.open_sound)
-        if (Build.VERSION.SDK_INT == 36) {
+        if (Build.VERSION.SDK_INT < 37) {
             sound.visibility = View.GONE
-            requireViewById<TextView>(R.id.host_setup).setText(R.string.module_note_android16)
+            requireViewById<TextView>(R.id.host_setup).setText(R.string.module_note_settings_only)
         } else {
             sound.setOnClickListener { startActivity(Intent(Settings.ACTION_SOUND_SETTINGS)) }
         }
