@@ -35,11 +35,25 @@ internal object SettingsFeatureContracts {
             "mManageApplications:Lcom/android/settings/applications/manageapplications/ManageApplications;",
             "rebuild()V",
         ),
-        owner("com.android.settings.applications.manageapplications.ManageApplications\$ApplicationsAdapter\$6",
-            "this\$0:Lcom/android/settings/applications/manageapplications/ManageApplications\$ApplicationsAdapter;",
-            "onClick(Landroid/content/DialogInterface;I)V",
-        ),
     )
+
+    fun appsFilterConfirmation(loader: ClassLoader, adapter: Class<*>): Class<*> {
+        // R8 renumbers this listener when nearby classes change. Both reviewed layouts
+        // have exactly one matching Apps filter confirmation listener.
+        val matches = listOf("\$6", "\$7").mapNotNull { suffix ->
+            val name = adapter.name + suffix
+            runCatching {
+                verify(loader, owner(name,
+                    "this\$0:Lcom/android/settings/applications/manageapplications/ManageApplications\$ApplicationsAdapter;",
+                    "val\$isSystemSwitch:Landroidx/appcompat/widget/SwitchCompat;",
+                    "onClick(Landroid/content/DialogInterface;I)V",
+                ))
+                loader.loadClass(name).takeIf(android.content.DialogInterface.OnClickListener::class.java::isAssignableFrom)
+            }.getOrNull()
+        }
+        check(matches.size == 1) { "Apps confirmation listener matches: ${matches.size}" }
+        return matches.single()
+    }
 
     fun installerFilter(loader: ClassLoader) = verify(loader,
         owner("com.android.settingslib.applications.ApplicationsState",

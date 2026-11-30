@@ -22,7 +22,7 @@ class HookEntry : XposedModule() {
     private var auxiliary: AuxiliaryRuntime? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
-        if (applicationClass(param.processName) == null || !supportsPlatform()) {
+        if (!canAttach(param.processName)) {
             detach()
             return
         }
@@ -31,7 +31,7 @@ class HookEntry : XposedModule() {
 
     override fun onPackageReady(param: PackageReadyParam) {
         val process = Application.getProcessName()
-        if (param.packageName != process || !supportsPlatform() || startHook != null || host != null
+        if (param.packageName != process || !canAttach(process) || startHook != null || host != null
         ) return
         val appClass = applicationClass(process) ?: return
         val loader = param.classLoader
@@ -93,40 +93,42 @@ class HookEntry : XposedModule() {
 
     private fun installSettings(app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long) {
         check(app.packageName == SETTINGS && HostStartupGate.unlocked(app))
-        val info = app.packageManager.getPackageInfo(app.packageName, 0)
         val scope = SystemUiHookScope { log("SETTINGS_RETIRE ${it.javaClass.simpleName}") }
         val editor = DeveloperAnimationHooks()
-        val startup = StockSettingsStartupHooks()
-        val sound = SoundPlaybackSettingsHook()
         val filter = StockAppsFilterHooks()
-        val navigation = StockNavigationModeHooks()
-        val nightMode = StockNightModeHooks()
+        val extended = if (Build.VERSION.SDK_INT == 37) ExtendedSettingsHooks() else null
         scope.onRetire(editor::close)
-        scope.onRetire(startup::close)
-        scope.onRetire(sound::close)
+        extended?.let {
+            scope.onRetire(it.startup::close)
+            scope.onRetire(it.sound::close)
+        }
         scope.onRetire(filter::close)
-        scope.onRetire(navigation::close)
-        scope.onRetire(nightMode::close)
+        extended?.let {
+            scope.onRetire(it.navigation::close)
+            scope.onRetire(it.nightMode::close)
+        }
         try {
             SystemUiHookScopes.bind(scope) {
                 editor.install(app, loader)
-                startup.install(loader, info.longVersionCode)
-                sound.install(app, loader)
-                filter.install(loader)
-                StockCameraCutoutHooks.install(loader)
-                navigation.install(app, loader, nightMode)
-                nightMode.install(app, loader)
+                extended?.startup?.install(loader, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode)
+                extended?.sound?.install(app, loader)
+                filter.install(loader, optimizeStorage = extended != null)
+                if (extended != null) {
+                    StockCameraCutoutHooks.install(loader)
+                    extended.navigation.install(app, loader, extended.nightMode)
+                    extended.nightMode.install(app, loader)
+                }
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             editor.reattachControllers(previous)
-            sound.reattach(previous)
+            extended?.sound?.reattach(previous)
             filter.reattach(previous)
         } catch (failure: Throwable) {
             scope.close()
             throw failure
         }
         val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
-        runtime = Runtime(loader, editor, startup, sound, filter, navigation, nightMode, healthAt)
+        runtime = Runtime(loader, editor, filter, extended, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
         // The manager's status does not need to start its provider during Settings' first frame.
@@ -148,12 +150,11 @@ class HookEntry : XposedModule() {
         val app = host ?: return@run false
         val loader = settings?.loader ?: other?.loader ?: return@run false
         val healthAt = settings?.healthAt ?: other?.healthAt ?: 0L
-        if (settings != null && (!settings.editor.readyForHotReload() || !settings.startup.readyForHotReload() ||
-                !settings.sound.readyForHotReload() || !settings.filter.readyForHotReload() ||
-                !settings.navigation.readyForHotReload() || !settings.nightMode.readyForHotReload())) return@run false
+        if (settings != null && (!settings.editor.readyForHotReload() || !settings.filter.readyForHotReload() ||
+                settings.extended?.readyForHotReload() == false)) return@run false
         if (!SystemUiHookScopes.tryRetire {
                 val views = settings?.let {
-                    (it.editor.liveControllers().asList() + it.sound.liveState() + it.filter.liveState()).toTypedArray()
+                    (it.editor.liveControllers().asList() + it.extended?.sound?.liveState().orEmpty() + it.filter.liveState()).toTypedArray()
                 } ?: emptyArray<Any>()
                 param.setSavedInstanceState(arrayOf(app, loader, views, healthAt))
             }) return@run false
@@ -166,6 +167,7 @@ class HookEntry : XposedModule() {
 
     override fun onHotReloaded(param: HotReloadedParam) {
         onModuleLoaded(param)
+        if (!canAttach(param.processName)) return
         val previous = param.savedInstanceState as Array<*>
         val app = previous[0] as Application
         val loader = previous[1] as ClassLoader
@@ -183,15 +185,25 @@ class HookEntry : XposedModule() {
     private data class Runtime(
         val loader: ClassLoader,
         val editor: DeveloperAnimationHooks,
-        val startup: StockSettingsStartupHooks,
-        val sound: SoundPlaybackSettingsHook,
         val filter: StockAppsFilterHooks,
-        val navigation: StockNavigationModeHooks,
-        val nightMode: StockNightModeHooks,
+        val extended: ExtendedSettingsHooks?,
         val healthAt: Long,
     )
 
+    private class ExtendedSettingsHooks {
+        val startup = StockSettingsStartupHooks()
+        val sound = SoundPlaybackSettingsHook()
+        val navigation = StockNavigationModeHooks()
+        val nightMode = StockNightModeHooks()
+
+        fun readyForHotReload(): Boolean = startup.readyForHotReload() && sound.readyForHotReload() &&
+            navigation.readyForHotReload() && nightMode.readyForHotReload()
+    }
+
     private data class AuxiliaryRuntime(val loader: ClassLoader, val healthAt: Long)
+
+    private fun canAttach(process: String): Boolean = supportsPlatform() &&
+        (process == SETTINGS || Build.VERSION.SDK_INT == 37) && applicationClass(process) != null
 
     private fun applicationClass(process: String): String? = when (process) {
         SETTINGS -> "com.android.settings.SettingsApplication"
@@ -207,7 +219,7 @@ class HookEntry : XposedModule() {
         private const val SYSTEM_UI = "com.android.systemui"
         const val SETTINGS = "com.android.settings"
         fun supportsPlatform(sdk: Int = Build.VERSION.SDK_INT): Boolean =
-            sdk == 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true)
+            sdk in 36..37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true)
         fun log(message: String) = ModernHook.log(message)
     }
 }

@@ -24,4 +24,5 @@
   <string name="status_ready">設定アプリに適用済み</string>
   <string name="status_waiting">設定アプリへの適用待ち</string>
     <string name="stock_size_partial">一部のアプリの容量を集計中…</string>
+  <string name="module_note_android16">Vectorでこのモジュールを「設定」に有効にしてください。</string>
 </resources>

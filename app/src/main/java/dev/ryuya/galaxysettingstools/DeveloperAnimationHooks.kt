@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.Application.ActivityLifecycleCallbacks
 import android.content.Context
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -23,7 +24,7 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.abs
 
-/* Reviewed Settings 17 contract; Android 16 hosts retain their existing independent behavior. */
+/** Adds precise scale editing through the native Settings controllers. */
 class DeveloperAnimationHooks {
     private val bindings: MutableMap<Any?, DeveloperAnimationHooks.Binding?> =
         WeakHashMap<Any?, DeveloperAnimationHooks.Binding?>()
@@ -77,6 +78,8 @@ class DeveloperAnimationHooks {
             val access = PreferenceAccess(preference)
             val dialogPreference =
                 DexSymbols.findClass("androidx.preference.DialogPreference", false, loader)
+            val click = dialogPreference.compatibleDeclaredMethod("onClick")
+            check(click.returnType == Void.TYPE)
             for (i in DeveloperAnimationHooks.CONTROLLERS!!.indices) {
                 val index: Int = i
                 val owner =
@@ -94,9 +97,10 @@ class DeveloperAnimationHooks {
                         Any::class.java,
                     )
                 val selected = requireNotNull(DeveloperAnimationHooks.field(owner, "mPreference"))
-                val manager = DeveloperAnimationHooks.field(owner, "mWindowManager")
+                val manager = requireNotNull(DeveloperAnimationHooks.field(owner, "mWindowManager"))
+                check(manager.type.name == "android.view.IWindowManager")
                 val read =
-                    manager!!
+                    manager
                         .getType()
                         .compatibleMethod("getAnimationScale", Int::class.javaPrimitiveType)
                 check(update.returnType == Void.TYPE && changed.returnType == Boolean::class.javaPrimitiveType)
@@ -113,7 +117,7 @@ class DeveloperAnimationHooks {
                                     if (DeveloperAnimationHooks.KEYS!![index] != access.key.invoke(item)) return
                                     if (configObserver == null) startConfig(context)
                                     val binding = bindings[item]?.takeIf { it.controller.get() === owner }
-                                        ?: Binding(item, owner, index, manager!!, read, changed, update, access)
+                                        ?: Binding(item, owner, index, manager, read, changed, update, access)
                                             .also { bindings[item] = it }
                                     if (enabled) binding.summary()
                                 } catch (error: Exception) {
@@ -126,9 +130,8 @@ class DeveloperAnimationHooks {
                 ModernHook.deoptimize(update)
             }
             hooks.add(
-                ModernHook.findAndHookMethod(
-                    dialogPreference,
-                    "onClick",
+                ModernHook.hookMethod(
+                    click,
                     object : ModernHook.Callback() {
                         override fun beforeHookedMethod(call: ModernHook.Param) {
                             if (!enabled || failed) return
@@ -158,7 +161,7 @@ class DeveloperAnimationHooks {
                     },
                 )
             )
-            HookEntry.log("ANIMATION_EDITOR_READY sdk=37")
+            HookEntry.log("ANIMATION_EDITOR_READY sdk=${Build.VERSION.SDK_INT}")
             return !failed
         } catch (error: Exception) {
             fail(error)

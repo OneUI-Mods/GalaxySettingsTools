@@ -28,17 +28,17 @@ internal class StockAppsFilterHooks {
     private val applying = ThreadLocal<Change>()
     private var storage: StockAppsStorage? = null
 
-    fun install(loader: ClassLoader) {
+    fun install(loader: ClassLoader, optimizeStorage: Boolean) {
         runCatching {
             val screen = loader.loadClass("com.android.settings.applications.manageapplications.ManageApplications")
             val adapter = loader.loadClass(screen.name + "\$ApplicationsAdapter")
-            storage = runCatching {
+            if (optimizeStorage) storage = runCatching {
                 SettingsFeatureContracts.storageDeferral(loader)
                 StockAppsStorage(loader, screen, adapter).also(StockAppsStorage::install)
             }.onFailure { log("storage scan deferral unavailable: ${it.javaClass.simpleName}") }.getOrNull()
 
             SettingsFeatureContracts.appsFilter(loader)
-            val confirm = loader.loadClass(adapter.name + "\$6")
+            val confirm = SettingsFeatureContracts.appsFilterConfirmation(loader, adapter)
             val nativeScreen = adapter.field("mManageApplications")
             val listType = screen.field("mListType")
             val owner = confirm.field("this\$0")
