@@ -5,6 +5,7 @@ import android.os.SystemClock
 
 internal object StockCameraCutoutHooks {
     fun install(loader: ClassLoader) = runCatching {
+        SettingsFeatureContracts.cameraCutout(loader)
         val fragment = loader.loadClass("com.samsung.android.settings.display.CameraCutoutFragment")
         val task = loader.loadClass(fragment.name + "\$3")
         val temporaryRows = fragment.getDeclaredField("mPackageListTemp").apply { isAccessible = true }
@@ -14,7 +15,9 @@ internal object StockCameraCutoutHooks {
         val row = loader.loadClass("androidx.picker.model.AppInfoData")
         val builder = loader.loadClass("androidx.picker.model.AppData\$ListAppDataBuilder")
         val copyRow = builder.getConstructor(row)
-        val buildRow = builder.getDeclaredMethod("build")
+        val buildRow = builder.declaredMethods.single {
+            it.name == "build" && it.parameterCount == 0 && it.returnType == row
+        }
         check(java.util.List::class.java.isAssignableFrom(load.returnType))
 
         // Only the main-thread publication of a completed initial scan can reuse its result.

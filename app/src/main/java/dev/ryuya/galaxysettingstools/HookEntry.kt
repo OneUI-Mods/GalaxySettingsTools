@@ -207,7 +207,7 @@ class HookEntry : XposedModule() {
         private const val SYSTEM_UI = "com.android.systemui"
         const val SETTINGS = "com.android.settings"
         fun supportsPlatform(sdk: Int = Build.VERSION.SDK_INT): Boolean =
-            sdk == 37 && Build.MODEL == "SM-S948Q"
+            sdk == 37 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true)
         fun log(message: String) = ModernHook.log(message)
     }
 }

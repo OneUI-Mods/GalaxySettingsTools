@@ -41,6 +41,7 @@ internal class StockNightModeHooks {
     }
 
     fun install(app: Application, loader: ClassLoader) = runCatching {
+        SettingsFeatureContracts.nightMode(loader)
         val controller = loader.loadClass(
             "com.samsung.android.settings.display.controller.SecDarkModePreferenceController"
         )
@@ -49,6 +50,7 @@ internal class StockNightModeHooks {
         val managerField = callback.getDeclaredField("val\$uiModeManager").apply { isAccessible = true }
         val modeField = callback.getDeclaredField("val\$value").apply { isAccessible = true }
         val setNightMode = UiModeManager::class.java.getDeclaredMethod("setNightMode", Int::class.javaPrimitiveType)
+        check(setNightMode.returnType == Void.TYPE)
         val main = Looper.getMainLooper()
         var manualRequest: Request? = null
         val selected = controller.getDeclaredMethod("getSelectedValue")

@@ -26,6 +26,7 @@ internal class StockNavigationModeHooks {
     }
 
     fun install(app: Application, loader: ClassLoader, nightMode: StockNightModeHooks) = runCatching {
+        SettingsFeatureContracts.navigation(loader)
         val selector = loader.loadClass(
             "com.samsung.android.settings.navigationbar.NavigationBarGesturePreference"
         )
@@ -36,6 +37,7 @@ internal class StockNavigationModeHooks {
         val handlerField = interactor.type.getDeclaredField("mHandler").apply { isAccessible = true }
         val runnableField = interactor.type.getDeclaredField("mRunnable").apply { isAccessible = true }
         val run = runnableField.type.getDeclaredMethod("run")
+        check(handlerField.type == Handler::class.java && run.returnType == Void.TYPE)
         val onChecked = listener.getDeclaredMethod(
             "onCheckedChanged", CompoundButton::class.java, Boolean::class.javaPrimitiveType
         )
