@@ -1,0 +1,91 @@
+package net.ryuya_dev.galaxysettingstools
+
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.materialswitch.MaterialSwitch
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var prefs: SharedPreferences
+    private lateinit var statusCard: MaterialCardView
+    private lateinit var status: TextView
+    private lateinit var setup: View
+    private lateinit var animation: MaterialSwitch
+    private var renderedReady: Boolean? = null
+
+    private val preferencesChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            ConfigProvider.ACTIVE_VERSION, ConfigProvider.BOOT -> updateStatus()
+            ConfigProvider.ANIMATION -> animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        setContentView(R.layout.activity_main)
+        val root = requireViewById<View>(R.id.settings_tools_root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(root)
+        prefs = getSharedPreferences(ConfigProvider.PREFS, MODE_PRIVATE)
+        statusCard = requireViewById(R.id.host_card)
+        status = requireViewById(R.id.host_status)
+        setup = requireViewById(R.id.host_setup)
+        animation = requireViewById<MaterialSwitch>(R.id.animation_editor).apply {
+            isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
+            setOnCheckedChangeListener { _, on -> ConfigProvider.saveAnimation(this@MainActivity, on) }
+        }
+        requireViewById<View>(R.id.open_developer_options).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        }
+        val sound = requireViewById<View>(R.id.open_sound)
+        if (Build.VERSION.SDK_INT < 37) {
+            sound.visibility = View.GONE
+            requireViewById<TextView>(R.id.host_setup).setText(R.string.module_note_settings_only)
+        } else {
+            sound.setOnClickListener { startActivity(Intent(Settings.ACTION_SOUND_SETTINGS)) }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        prefs.registerOnSharedPreferenceChangeListener(preferencesChanged)
+        animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
+        updateStatus()
+    }
+
+    override fun onStop() {
+        prefs.unregisterOnSharedPreferenceChangeListener(preferencesChanged)
+        super.onStop()
+    }
+
+    private fun updateStatus() {
+        val version = prefs.getInt(ConfigProvider.ACTIVE_VERSION, 0)
+        val lastBoot = prefs.getInt(ConfigProvider.BOOT, -1)
+        val active = version == BuildConfig.VERSION_CODE && lastBoot >= 0 && lastBoot == ConfigProvider.bootCount(this)
+        if (renderedReady == active) return
+        renderedReady = active
+        val palette = if (active) com.google.android.material.R.attr.colorPrimaryContainer
+            else com.google.android.material.R.attr.colorSurfaceContainerHigh
+        val foreground = if (active) com.google.android.material.R.attr.colorOnPrimaryContainer
+            else com.google.android.material.R.attr.colorOnSurface
+        statusCard.setCardBackgroundColor(MaterialColors.getColor(statusCard, palette))
+        status.setTextColor(MaterialColors.getColor(status, foreground))
+        status.setText(if (active) R.string.status_ready else R.string.status_waiting)
+        setup.visibility = if (active) View.GONE else View.VISIBLE
+    }
+}

@@ -9,15 +9,15 @@ val signingProperties = Properties().apply {
 }
 
 android {
-    namespace = "dev.ryuya.galaxysettingstools"
+    namespace = "net.ryuya_dev.galaxysettingstools"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     buildToolsVersion = "37.0.0"
     defaultConfig {
-        applicationId = "dev.ryuya.galaxysettingstools"
+        applicationId = "net.ryuya_dev.galaxysettingstools"
         minSdk = 35
         targetSdk = 37
-        versionCode = 67
-        versionName = "0.1.66"
+        versionCode = 68
+        versionName = "0.1.67"
     }
     buildFeatures { buildConfig = true }
     if (!signingProperties.isEmpty) {

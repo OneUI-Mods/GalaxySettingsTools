@@ -7,7 +7,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <provider android:name=".ConfigProvider" android:authorities="dev.ryuya.galaxysettingstools.config"
+        <provider android:name=".ConfigProvider" android:authorities="net.ryuya_dev.galaxysettingstools.config"
             android:exported="true" />
     </application>
 </manifest>
