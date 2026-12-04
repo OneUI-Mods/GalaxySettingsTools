@@ -9,5 +9,6 @@
         </activity>
         <provider android:name=".ConfigProvider" android:authorities="net.ryuya_dev.galaxysettingstools.config"
             android:exported="true" />
+        <activity android:name=".LicenseDocumentsActivity" android:exported="false" android:theme="@style/Theme.GalaxySettingsTools" />
     </application>
 </manifest>
