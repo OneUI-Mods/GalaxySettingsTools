@@ -64,6 +64,8 @@ class AnimationScaleDialog(
         panel.setPadding(dp(24), dp(8), dp(24), dp(8))
         val hint = TextView(host)
         hint.setText(text.getString(R.string.animation_scale_hint))
+        hint.setLineSpacing(dp(3).toFloat(), 1f)
+        hint.setPadding(0, 0, 0, dp(12))
         panel.addView(hint, LayoutParams(-1, -2))
         val number = LinearLayout(host)
         number.setGravity(Gravity.CENTER_VERTICAL)
@@ -110,6 +112,7 @@ class AnimationScaleDialog(
             .set(parameters, text.getString(R.string.animation_scale_default))
         val content = ScrollView(host)
         content.setFillViewport(true)
+        content.isClipToPadding = false
         content.addView(panel)
         builderType.compatibleMethod("setView", View::class.java).invoke(builder, content)
         dialog = (builderType.compatibleMethod("create").invoke(builder) as Dialog?)!!

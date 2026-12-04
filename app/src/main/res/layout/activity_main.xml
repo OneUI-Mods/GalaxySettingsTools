@@ -169,6 +169,13 @@
                         android:text="@string/open_sound" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/license_documents"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/license_documents_title" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 </LinearLayout>
