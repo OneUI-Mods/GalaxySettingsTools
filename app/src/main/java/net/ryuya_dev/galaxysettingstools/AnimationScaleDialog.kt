@@ -112,7 +112,6 @@ class AnimationScaleDialog(
             .set(parameters, text.getString(R.string.animation_scale_default))
         val content = ScrollView(host)
         content.setFillViewport(true)
-        content.isClipToPadding = false
         content.addView(panel)
         builderType.compatibleMethod("setView", View::class.java).invoke(builder, content)
         dialog = (builderType.compatibleMethod("create").invoke(builder) as Dialog?)!!
