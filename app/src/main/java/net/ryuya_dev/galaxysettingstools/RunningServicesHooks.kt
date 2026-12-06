@@ -2,7 +2,6 @@ package net.ryuya_dev.galaxysettingstools
 
 import android.app.Activity
 import android.app.Application
-import android.content.Context
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
@@ -12,11 +11,13 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.widget.AbsListView
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 
@@ -25,7 +26,7 @@ import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
  * 1. メモリ集計の不整合（Cached と背景 PSS の二重計上・負値・一覧合計とのズレ）を
  *    /proc/meminfo の MemTotal / MemAvailable と表示中リストの合計 PSS に基づく一貫した値へ補正。
  * 2. One UI の拡張 AppBarLayout と Edge-to-Edge 下部インセット未適用により
- *    ListView の末尾までスクロールしきれない不具合を修正。
+ *    ListView の末尾までスクロールしきれない不具合を、実測ジオメトリから動的判定して必要な場合のみ修正。
  */
 internal class RunningServicesHooks {
     private val main = Handler(Looper.getMainLooper())
@@ -33,6 +34,17 @@ internal class RunningServicesHooks {
     @Volatile private var app: Application? = null
     @Volatile private var enabled = true
     private var observer: ContentObserver? = null
+
+    /** フラグメントごとに動的検知した状態（拡張 AppBar を無効化したか、元のパディング値など）。 */
+    private class ScrollSession(
+        var originalPaddingBottom: Int,
+        var appBarBugDetected: Boolean = false,
+        var disabledExtendedAppBar: Boolean = false,
+        var lastAppBarOffset: Int = 0,
+        var appBarOffsetListenerAttached: Boolean = false,
+    )
+
+    private val sessions = WeakHashMap<ListView, ScrollSession>()
 
     fun install(hostApp: Application, loader: ClassLoader) {
         app = hostApp
@@ -87,7 +99,7 @@ internal class RunningServicesHooks {
                     val fragment = param.thisObject ?: return
                     if (!fragmentClass.isInstance(fragment)) return
                     runCatching {
-                        applyScrollFix(
+                        wireDynamicScrollFix(
                             fragment = fragment,
                             processesViewField = processesViewField,
                             getActivityMethod = getActivityMethod,
@@ -109,9 +121,14 @@ internal class RunningServicesHooks {
                     val fragment = param.thisObject ?: return
                     if (!fragmentClass.isInstance(fragment)) return
                     runCatching {
-                        val activity = getActivityMethod?.invoke(fragment) as? Activity ?: return@runCatching
-                        if (baseActivityClass.isInstance(activity)) {
-                            disableAppBarMethod.invoke(activity, false)
+                        val processesView = processesViewField?.get(fragment) as? ViewGroup
+                        val listView = processesView?.let { findListView(it) }
+                        val session = listView?.let { sessions.remove(it) }
+                        if (session?.disabledExtendedAppBar == true) {
+                            val activity = getActivityMethod?.invoke(fragment) as? Activity ?: return@runCatching
+                            if (baseActivityClass.isInstance(activity)) {
+                                disableAppBarMethod.invoke(activity, false)
+                            }
                         }
                     }
                 }
@@ -119,8 +136,11 @@ internal class RunningServicesHooks {
         }
     }
 
-    /** 拡張 AppBar の押し出しを解消し、ListView にナビバー＋幾何オーバーハング分の下部余白を適用する。 */
-    private fun applyScrollFix(
+    /**
+     * ListView の配置・WindowInsets・スクロール挙動を監視し、
+     * 実際に最下部が見切れる不具合が検知された場合のみ動的に補正を適用する。
+     */
+    private fun wireDynamicScrollFix(
         fragment: Any,
         processesViewField: Field?,
         getActivityMethod: Method?,
@@ -128,84 +148,228 @@ internal class RunningServicesHooks {
         disableAppBarMethod: Method?,
         appBarField: Field?,
     ) {
+        val processesView = processesViewField?.get(fragment) as? ViewGroup ?: return
+        val listView = findListView(processesView) ?: return
         val activity = getActivityMethod?.invoke(fragment) as? Activity
-        if (activity != null && baseActivityClass != null && baseActivityClass.isInstance(activity)) {
-            runCatching { disableAppBarMethod?.invoke(activity, true) }
-            runCatching {
-                val appBar = appBarField?.get(activity)
-                if (appBar != null) {
-                    val setExpanded2 = findMethodInHierarchy(
-                        appBar.javaClass,
-                        "setExpanded",
-                        Boolean::class.javaPrimitiveType!!,
-                        Boolean::class.javaPrimitiveType!!,
-                    )
-                    if (setExpanded2 != null) {
-                        setExpanded2.invoke(appBar, false, false)
-                    } else {
-                        findMethodInHierarchy(appBar.javaClass, "setExpanded", Boolean::class.javaPrimitiveType!!)
-                            ?.invoke(appBar, false)
-                    }
-                }
-            }
+        val hostActivity = activity?.takeIf { baseActivityClass != null && baseActivityClass.isInstance(it) }
+        val appBar = hostActivity?.let { runCatching { appBarField?.get(it) }.getOrNull() }
+
+        val session = sessions.getOrPut(listView) {
+            ScrollSession(originalPaddingBottom = listView.paddingBottom)
         }
 
-        val processesView = processesViewField?.get(fragment) as? ViewGroup ?: return
-        val listView = findFieldInHierarchy(processesView.javaClass, "mListView")?.get(processesView) as? ListView
-            ?: processesView.findViewById(android.R.id.list)
-            ?: return
-
-        processesView.clipToPadding = false
-        (listView.parent as? ViewGroup)?.clipToPadding = false
-        listView.clipToPadding = false
-        listView.isNestedScrollingEnabled = true
-
-        val updatePadding = {
-            applyBottomPadding(listView)
+        if (appBar != null && !session.appBarOffsetListenerAttached) {
+            session.appBarOffsetListenerAttached = attachAppBarOffsetObserver(appBar, session) {
+                if (enabled) evaluateAndApplyScrollFix(processesView, listView, hostActivity, appBar, disableAppBarMethod, session)
+            }
         }
 
         if (listView.getTag(TAG_SCROLL_WIRED) != true) {
             listView.setTag(TAG_SCROLL_WIRED, true)
             listView.setOnApplyWindowInsetsListener { view, insets ->
-                applyBottomPadding(view as ListView, insets)
+                if (enabled) {
+                    evaluateAndApplyScrollFix(
+                        processesView = processesView,
+                        listView = view as ListView,
+                        hostActivity = hostActivity,
+                        appBar = appBar,
+                        disableAppBarMethod = disableAppBarMethod,
+                        session = session,
+                        explicitInsets = insets,
+                    )
+                }
                 insets
             }
             listView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                if (enabled) applyBottomPadding(view as ListView)
+                if (enabled) {
+                    evaluateAndApplyScrollFix(
+                        processesView = processesView,
+                        listView = view as ListView,
+                        hostActivity = hostActivity,
+                        appBar = appBar,
+                        disableAppBarMethod = disableAppBarMethod,
+                        session = session,
+                    )
+                }
+            }
+            installScrollDetectorListener(listView) {
+                if (enabled) {
+                    evaluateAndApplyScrollFix(
+                        processesView = processesView,
+                        listView = listView,
+                        hostActivity = hostActivity,
+                        appBar = appBar,
+                        disableAppBarMethod = disableAppBarMethod,
+                        session = session,
+                    )
+                }
             }
         }
 
         listView.requestApplyInsets()
-        listView.post(updatePadding)
+        listView.post {
+            if (enabled) {
+                evaluateAndApplyScrollFix(
+                    processesView = processesView,
+                    listView = listView,
+                    hostActivity = hostActivity,
+                    appBar = appBar,
+                    disableAppBarMethod = disableAppBarMethod,
+                    session = session,
+                )
+            }
+        }
     }
 
-    private fun applyBottomPadding(listView: ListView, explicitInsets: WindowInsets? = null) {
+    private fun evaluateAndApplyScrollFix(
+        processesView: ViewGroup,
+        listView: ListView,
+        hostActivity: Activity?,
+        appBar: Any?,
+        disableAppBarMethod: Method?,
+        session: ScrollSession,
+        explicitInsets: WindowInsets? = null,
+    ) {
+        if (!listView.isAttachedToWindow || listView.height <= 0) return
+        val rootHeight = listView.rootView?.height ?: 0
+        if (rootHeight <= 0) return
+
         val insets = explicitInsets ?: listView.rootWindowInsets
         val systemBottom = insets?.getInsets(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
         )?.bottom ?: 0
 
-        // CoordinatorLayout 等によって ListView の下端が画面外へ押し出されている場合も吸収する。
-        val rootHeight = listView.rootView?.height ?: 0
-        var overhang = 0
-        if (rootHeight > 0 && listView.height > 0 && listView.isAttachedToWindow) {
-            val location = IntArray(2)
-            listView.getLocationInWindow(location)
-            val listBottomInWindow = location[1] + listView.height
-            overhang = (listBottomInWindow - rootHeight).coerceAtLeast(0)
-        }
+        val location = IntArray(2)
+        listView.getLocationInWindow(location)
+        val listBottomInWindow = location[1] + listView.height
+
+        val totalScrollRange = appBar?.let {
+            runCatching {
+                findMethodInHierarchy(it.javaClass, "getTotalScrollRange")?.invoke(it) as? Int
+            }.getOrNull()
+        } ?: 0
+        val remainingCollapse = (totalScrollRange + session.lastAppBarOffset).coerceAtLeast(0)
 
         val extraBottom = (EXTRA_BOTTOM_DP * listView.resources.displayMetrics.density).roundToInt()
-        val desiredBottom = systemBottom + overhang + extraBottom
-        if (listView.paddingBottom != desiredBottom) {
-            listView.setPadding(
-                listView.paddingLeft,
-                listView.paddingTop,
-                listView.paddingRight,
-                desiredBottom,
+        val decision = RunningServicesScrollPolicy.evaluate(
+            RunningServicesScrollPolicy.LayoutMetrics(
+                windowHeight = rootHeight,
+                systemBottomInset = systemBottom,
+                listBottomInWindow = listBottomInWindow,
+                currentPaddingBottom = session.originalPaddingBottom,
+                appBarRemainingCollapse = remainingCollapse,
+                listScrolledDown = listView.canScrollVertically(-1),
+                canScrollDown = listView.canScrollVertically(1),
+                alreadyDetectedAppBarBug = session.appBarBugDetected,
+                extraBottomPx = extraBottom,
+            ),
+        )
+
+        if (decision.needsDisableExtendedAppBar && !session.disabledExtendedAppBar) {
+            session.appBarBugDetected = true
+            session.disabledExtendedAppBar = true
+            if (hostActivity != null) {
+                runCatching { disableAppBarMethod?.invoke(hostActivity, true) }
+            }
+            if (appBar != null) {
+                collapseAppBar(appBar)
+            }
+            HookEntry.log(
+                "RUNNING_SERVICES_SCROLL_BUG_DETECTED type=appbar_collapse " +
+                    "listBottom=$listBottomInWindow rootH=$rootHeight remaining=$remainingCollapse",
             )
         }
+
+        if (decision.needsPaddingFix) {
+            processesView.clipToPadding = false
+            (listView.parent as? ViewGroup)?.clipToPadding = false
+            listView.clipToPadding = false
+            if (listView.paddingBottom != decision.desiredPaddingBottom) {
+                listView.setPadding(
+                    listView.paddingLeft,
+                    listView.paddingTop,
+                    listView.paddingRight,
+                    decision.desiredPaddingBottom,
+                )
+            }
+        }
     }
+
+    private fun collapseAppBar(appBar: Any) {
+        runCatching {
+            val setExpanded2 = findMethodInHierarchy(
+                appBar.javaClass,
+                "setExpanded",
+                Boolean::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+            )
+            if (setExpanded2 != null) {
+                setExpanded2.invoke(appBar, false, false)
+            } else {
+                findMethodInHierarchy(appBar.javaClass, "setExpanded", Boolean::class.javaPrimitiveType!!)
+                    ?.invoke(appBar, false)
+            }
+        }
+    }
+
+    /** AppBarLayout の現在オフセットを動的プロキシで購読する。 */
+    private fun attachAppBarOffsetObserver(
+        appBar: Any,
+        session: ScrollSession,
+        onOffsetChanged: () -> Unit,
+    ): Boolean = runCatching {
+        val loader = appBar.javaClass.classLoader ?: return@runCatching false
+        val listenerClass = loader.loadClass("com.google.android.material.appbar.AppBarLayout\$OnOffsetChangedListener")
+        val addListener = findMethodInHierarchy(appBar.javaClass, "addOnOffsetChangedListener", listenerClass)
+            ?: return@runCatching false
+        val proxy = java.lang.reflect.Proxy.newProxyInstance(
+            loader,
+            arrayOf(listenerClass),
+        ) { _, method, args ->
+            if (method.name == "onOffsetChanged" && args != null && args.size >= 2) {
+                val offset = args[1] as? Int ?: 0
+                if (session.lastAppBarOffset != offset) {
+                    session.lastAppBarOffset = offset
+                    onOffsetChanged()
+                }
+            }
+            null
+        }
+        addListener.invoke(appBar, proxy)
+        true
+    }.getOrDefault(false)
+
+    /** 既存の OnScrollListener を壊さずにスクロールイベントをラップする。 */
+    private fun installScrollDetectorListener(listView: ListView, onScrolled: () -> Unit) {
+        val existing = runCatching {
+            findFieldInHierarchy(AbsListView::class.java, "mOnScrollListener")
+                ?.get(listView) as? AbsListView.OnScrollListener
+        }.getOrNull()
+        listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                existing?.onScrollStateChanged(view, scrollState)
+                if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                    onScrolled()
+                }
+            }
+
+            override fun onScroll(
+                view: AbsListView?,
+                firstVisibleItem: Int,
+                visibleItemCount: Int,
+                totalItemCount: Int,
+            ) {
+                existing?.onScroll(view, firstVisibleItem, visibleItemCount, totalItemCount)
+                if (firstVisibleItem > 0) {
+                    onScrolled()
+                }
+            }
+        })
+    }
+
+    private fun findListView(processesView: ViewGroup): ListView? =
+        findFieldInHierarchy(processesView.javaClass, "mListView")?.get(processesView) as? ListView
+            ?: processesView.findViewById(android.R.id.list)
 
     private fun hookMemoryRefresh(processesViewClass: Class<*>, refreshUiMethodName: String) {
         val refreshUi = findMethodInHierarchy(
@@ -362,6 +526,7 @@ internal class RunningServicesHooks {
             runCatching { app?.contentResolver?.unregisterContentObserver(obs) }
         }
         observer = null
+        sessions.clear()
         hooks.forEach { runCatching { it.unhook() } }
         hooks.clear()
         app = null
