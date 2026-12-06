@@ -16,10 +16,17 @@ android {
         applicationId = "net.ryuya_dev.galaxysettingstools"
         minSdk = 35
         targetSdk = 37
-        versionCode = 72
-        versionName = "0.1.71"
+        versionCode = 73
+        versionName = "0.1.72"
     }
     buildFeatures { buildConfig = true }
+    buildTypes {
+        release {
+            isDebuggable = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
     if (!signingProperties.isEmpty) {
         signingConfigs.create("distribution") {
             storeFile = file(requireNotNull(signingProperties.getProperty("storeFile")))
