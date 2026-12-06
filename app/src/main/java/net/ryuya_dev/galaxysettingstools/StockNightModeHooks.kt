@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.Trace
 import android.view.View
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -41,14 +42,27 @@ internal class StockNightModeHooks {
     }
 
     fun install(app: Application, loader: ClassLoader) = runCatching {
-        SettingsFeatureContracts.nightMode(loader)
+        val dex = SettingsDexResolvers.resolveStockNightMode(app)
+        val managerFieldName = dex?.managerField ?: "val\$uiModeManager"
+        val modeFieldName = dex?.modeField ?: "val\$value"
+        val prefFieldName = dex?.clickedPrefField ?: "f\$0"
+        val valueFieldName = dex?.clickedValueField ?: "f\$1"
+        SettingsFeatureContracts.nightMode(
+            loader = loader,
+            resolvedCallbackClass = dex?.callbackClass,
+            resolvedManagerField = managerFieldName,
+            resolvedModeField = modeFieldName,
+            resolvedClickClass = dex?.clickLambdaClass,
+            resolvedPrefField = prefFieldName,
+            resolvedValueField = valueFieldName,
+        )
         val controller = loader.loadClass(
             "com.samsung.android.settings.display.controller.SecDarkModePreferenceController"
         )
-        val callback = loader.loadClass(controller.name + "\$1")
+        val callback = loader.loadClass(dex?.callbackClass ?: (controller.name + "\$1"))
         val run = callback.getDeclaredMethod("run")
-        val managerField = callback.getDeclaredField("val\$uiModeManager").apply { isAccessible = true }
-        val modeField = callback.getDeclaredField("val\$value").apply { isAccessible = true }
+        val managerField = callback.getDeclaredField(managerFieldName).apply { isAccessible = true }
+        val modeField = callback.getDeclaredField(modeFieldName).apply { isAccessible = true }
         val setNightMode = UiModeManager::class.java.getDeclaredMethod("setNightMode", Int::class.javaPrimitiveType)
         check(setNightMode.returnType == Void.TYPE)
         val main = Looper.getMainLooper()
@@ -56,12 +70,15 @@ internal class StockNightModeHooks {
         val selected = controller.getDeclaredMethod("getSelectedValue")
         val scheduled = controller.getDeclaredMethod("isDarkModeScheduled").apply { isAccessible = true }
         val radio = loader.loadClass("com.samsung.android.settings.widget.SecHorizontalRadioPreference")
-        val click = loader.loadClass(radio.name + "\$\$ExternalSyntheticLambda2")
+        val click = loader.loadClass(dex?.clickLambdaClass ?: (radio.name + "\$\$ExternalSyntheticLambda2"))
         val onClick = click.getDeclaredMethod("onClick", View::class.java)
-        val clickedPreference = click.getDeclaredField("f\$0").apply { isAccessible = true }
-        val clickedValue = click.getDeclaredField("f\$1").apply { isAccessible = true }
+        val clickedPreference = click.getDeclaredField(prefFieldName).apply { isAccessible = true }
+        val clickedValue = click.getDeclaredField(valueFieldName).apply { isAccessible = true }
         val viewBinding = radio.getDeclaredField("mViewBoundListener").apply { isAccessible = true }
-        val boundController = viewBinding.type.getDeclaredField("f\$0").apply { isAccessible = true }
+        val boundController = viewBinding.type.declaredFields
+            .singleOrNull { controller.isAssignableFrom(it.type) }
+            ?.apply { isAccessible = true }
+            ?: viewBinding.type.getDeclaredField("f\$0").apply { isAccessible = true }
         val currentValue = radio.getDeclaredField("mCurrentValue").apply { isAccessible = true }
         val readValue = currentValue.type.getMethod("getValue")
 

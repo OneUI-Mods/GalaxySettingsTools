@@ -44,4 +44,13 @@ open class StartupPolicyTest {
             StartupPolicy.nextCount(Int.MAX_VALUE, false, 1000, 2000, StartupPolicy.Exit.CRASH),
         )
     }
+
+    @Test
+    open fun moduleOrHostVersionChangeResetsCrashBlock() {
+        assertTrue(StartupPolicy.shouldResetBlockForVersion(73, 74, 37L, 37L))
+        assertTrue(StartupPolicy.shouldResetBlockForVersion(0, 74, 0L, 37L))
+        assertTrue(StartupPolicy.shouldResetBlockForVersion(74, 74, 37L, 38L))
+        assertFalse(StartupPolicy.shouldResetBlockForVersion(74, 74, 37L, 37L))
+        assertFalse(StartupPolicy.shouldResetBlockForVersion(74, 74, 0L, 37L))
+    }
 }

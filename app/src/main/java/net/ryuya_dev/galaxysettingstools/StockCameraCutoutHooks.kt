@@ -1,13 +1,16 @@
 package net.ryuya_dev.galaxysettingstools
 
+import android.app.Application
 import android.os.Looper
 import android.os.SystemClock
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 
 internal object StockCameraCutoutHooks {
-    fun install(loader: ClassLoader) = runCatching {
-        SettingsFeatureContracts.cameraCutout(loader)
+    fun install(app: Application, loader: ClassLoader) = runCatching {
+        val dex = SettingsDexResolvers.resolveStockCameraCutout(app)
+        val taskName = SettingsFeatureContracts.cameraCutout(loader, dex?.taskClass)
         val fragment = loader.loadClass("com.samsung.android.settings.display.CameraCutoutFragment")
-        val task = loader.loadClass(fragment.name + "\$3")
+        val task = loader.loadClass(taskName)
         val temporaryRows = fragment.getDeclaredField("mPackageListTemp").apply { isAccessible = true }
         val owner = task.getDeclaredField("this\$0").apply { isAccessible = true }
         val load = task.getDeclaredMethod("loadAppsList")

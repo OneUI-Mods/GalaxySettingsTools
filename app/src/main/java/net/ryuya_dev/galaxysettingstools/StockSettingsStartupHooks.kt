@@ -1,6 +1,7 @@
 package net.ryuya_dev.galaxysettingstools
 
 import android.app.Activity
+import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
@@ -41,9 +42,9 @@ internal class StockSettingsStartupHooks {
         categoryQueries = null
     }
 
-    fun install(loader: ClassLoader, settingsVersion: Long) {
-        if (!HookEntry.supportsPlatform() || settingsVersion != 37L) return
-        accountProfile = StockSettingsAccountProfileHooks(main).takeIf { it.install(loader) }
+    fun install(app: Application, loader: ClassLoader, settingsVersion: Long) {
+        if (!HookEntry.supportsPlatform() || settingsVersion < 37L) return
+        accountProfile = StockSettingsAccountProfileHooks(main).takeIf { it.install(app, loader) }
         val queries = StockSettingsCategoryQueries()
         if (queries.install(loader)) categoryQueries = queries else queries.close()
         try {

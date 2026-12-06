@@ -1,7 +1,9 @@
 package net.ryuya_dev.galaxysettingstools
 
+import android.app.Application
 import android.content.DialogInterface
 import android.os.Looper
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import java.lang.reflect.Field
 
 /** Coalesces list rebuilds and removes a repeated installer predicate in the stock Apps screen. */
@@ -28,8 +30,9 @@ internal class StockAppsFilterHooks {
     private val applying = ThreadLocal<Change>()
     private var storage: StockAppsStorage? = null
 
-    fun install(loader: ClassLoader, optimizeStorage: Boolean) {
+    fun install(app: Application, loader: ClassLoader, optimizeStorage: Boolean) {
         runCatching {
+            val dex = SettingsDexResolvers.resolveStockAppsFilter(app)
             val screen = loader.loadClass("com.android.settings.applications.manageapplications.ManageApplications")
             val adapter = loader.loadClass(screen.name + "\$ApplicationsAdapter")
             if (optimizeStorage) storage = runCatching {
@@ -38,16 +41,16 @@ internal class StockAppsFilterHooks {
             }.onFailure { log("storage scan deferral unavailable: ${it.javaClass.simpleName}") }.getOrNull()
 
             SettingsFeatureContracts.appsFilter(loader)
-            val confirm = SettingsFeatureContracts.appsFilterConfirmation(loader, adapter)
+            val confirm = SettingsFeatureContracts.appsFilterConfirmation(loader, adapter, dex?.filterConfirmClass)
             val nativeScreen = adapter.field("mManageApplications")
             val listType = screen.field("mListType")
             val owner = confirm.field("this\$0")
             val rebuild = adapter.getDeclaredMethod("rebuild").apply { isAccessible = true }
             val click = confirm.getDeclaredMethod("onClick", DialogInterface::class.java, Int::class.javaPrimitiveType)
             val installer = runCatching {
-                SettingsFeatureContracts.installerFilter(loader)
+                val compositeName = SettingsFeatureContracts.installerFilter(loader, dex?.compositeFilterClass)
                 val state = loader.loadClass("com.android.settingslib.applications.ApplicationsState")
-                val pair = loader.loadClass(state.name + "\$30")
+                val pair = loader.loadClass(compositeName)
                 val selected = adapter.field("mAppFilter")
                 InstallerFilter(
                     selected,

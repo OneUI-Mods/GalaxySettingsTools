@@ -73,6 +73,32 @@ class CrashGuard private constructor(context: Context, fileName: String) {
             } catch (ignored: FileNotFoundException) {}
             val now = System.currentTimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
+            val savedModuleVersion = guard.state.getProperty("moduleVersion", "0").toIntOrNull() ?: 0
+            val savedHostVersion = guard.state.getProperty("hostVersion", "0").toLongOrNull() ?: 0L
+            val currentHostVersion = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+            }.getOrDefault(0L)
+            val versionChanged = StartupPolicy.shouldResetBlockForVersion(
+                savedModuleVersion = savedModuleVersion,
+                currentModuleVersion = BuildConfig.VERSION_CODE,
+                savedHostVersion = savedHostVersion,
+                currentHostVersion = currentHostVersion,
+            )
+            if (versionChanged) {
+                val wasBlocked = guard.state.getProperty("blocked", "false").toBoolean()
+                guard.state.setProperty("blocked", "false")
+                guard.state.remove("blockedSince")
+                guard.state.remove("blockedReason")
+                guard.state.setProperty("attempts", "0")
+                guard.state.setProperty("healthy", "true")
+                if (wasBlocked) {
+                    HookEntry.log(
+                        "GUARD_RESET_ON_VERSION_CHANGE process=$processName " +
+                            "module=$savedModuleVersion->${BuildConfig.VERSION_CODE} " +
+                            "host=$savedHostVersion->$currentHostVersion",
+                    )
+                }
+            }
             var count = guard.state.getProperty("attempts", "0").toInt()
             if ("2" != guard.state.getProperty("schema")) count = max(0, count - 1)
             val previous = guard.state.getProperty("started", "0").toLong()
@@ -80,8 +106,7 @@ class CrashGuard private constructor(context: Context, fileName: String) {
             val healthy = guard.state.getProperty("healthy", "true").toBoolean()
             if (!guard.state.getProperty("blocked", "false").toBoolean()) {
                 var lastExit = StartupPolicy.Exit.UNKNOWN
-                // Confirm real crash reason where Android provides it; don't count intentional
-                // restarts.
+                // Android が提供する終了理由を確認し、意図的な再起動はクラッシュ回数へ加算しない。
                 try {
                     val am = context.getSystemService<ActivityManager?>(ActivityManager::class.java)
                     for (exit in
@@ -109,7 +134,7 @@ class CrashGuard private constructor(context: Context, fileName: String) {
                         break
                     }
                 } catch (ignored: RuntimeException) {
-                    /* unfinished-start fallback remains */
+                    /* 終了履歴取得失敗時は既定フォールバックを維持 */
                 }
                 count =
                     StartupPolicy.nextCount(
@@ -127,6 +152,10 @@ class CrashGuard private constructor(context: Context, fileName: String) {
                 guard.state.setProperty("lastExit", lastExit.name)
             }
             guard.state.setProperty("schema", "2")
+            guard.state.setProperty("moduleVersion", BuildConfig.VERSION_CODE.toString())
+            if (currentHostVersion > 0L) {
+                guard.state.setProperty("hostVersion", currentHostVersion.toString())
+            }
             guard.state.setProperty("attempts", count.toString())
             guard.state.setProperty("started", now.toString())
             guard.state.setProperty("elapsed", elapsed.toString())

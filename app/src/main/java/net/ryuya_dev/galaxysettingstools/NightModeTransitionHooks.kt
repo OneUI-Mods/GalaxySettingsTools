@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.view.SurfaceControl
 import android.view.animation.Animation
 import android.view.animation.AnimationUtils
+import net.ryuya_dev.galaxysettingstools.compat.SystemUiDexResolvers
 import java.util.concurrent.atomic.AtomicReference
 
 internal class NightModeTransitionHooks private constructor(
@@ -72,7 +73,8 @@ internal class NightModeTransitionHooks private constructor(
     }
 
     @SuppressLint("BlockedPrivateApi")
-    private fun hook(loader: ClassLoader) {
+    private fun hook(app: Context, loader: ClassLoader) {
+        val dex = SystemUiDexResolvers.resolveNightModeTransition(app)
         val info = loader.loadClass("android.window.TransitionInfo")
         val change = loader.loadClass(info.name + "\$Change")
         val handler = loader.loadClass("com.android.wm.shell.transition.DefaultTransitionHandler")
@@ -80,10 +82,13 @@ internal class NightModeTransitionHooks private constructor(
         val transaction = SurfaceControl.Transaction::class.java
         val start = handler.getDeclaredMethod(
             "startRotationAnimation", transaction, change, info, Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType, loader.loadClass(handler.name + "\$\$ExternalSyntheticLambda4"), transaction,
+            Int::class.javaPrimitiveType,
+            loader.loadClass(dex?.startCallbackParamType ?: (handler.name + "\$\$ExternalSyntheticLambda4")),
+            transaction,
         )
         val build = frame.getDeclaredMethod(
-            "buildAnimation", loader.loadClass(handler.name + "\$\$ExternalSyntheticLambda6"),
+            "buildAnimation",
+            loader.loadClass(dex?.buildCallbackParamType ?: (handler.name + "\$\$ExternalSyntheticLambda6")),
             Float::class.javaPrimitiveType, loader.loadClass("com.android.wm.shell.common.ShellExecutor"),
             Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
         )
@@ -284,7 +289,7 @@ internal class NightModeTransitionHooks private constructor(
 
         fun install(app: Context, loader: ClassLoader, fadeStarted: (Int) -> Unit): NightModeTransitionHooks? = runCatching {
             NightModeTransitionHooks(fadeStarted).apply {
-                hook(loader)
+                hook(app, loader)
                 registerCues(app, loader, checkNotNull(SystemUiHookScopes.bound()))
             }
         }.onFailure {

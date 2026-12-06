@@ -26,6 +26,18 @@ object StartupPolicy {
         return min(3, count + 1)
     }
 
+    /** モジュールまたはホスト APK のバージョンが変わった場合、過去のクラッシュ保護ブロックを解除すべきか判定する。 */
+    @JvmStatic
+    fun shouldResetBlockForVersion(
+        savedModuleVersion: Int,
+        currentModuleVersion: Int,
+        savedHostVersion: Long,
+        currentHostVersion: Long,
+    ): Boolean {
+        if (savedModuleVersion != currentModuleVersion) return true
+        return savedHostVersion > 0L && currentHostVersion > 0L && savedHostVersion != currentHostVersion
+    }
+
     enum class Exit {
         CRASH,
         INTENTIONAL,

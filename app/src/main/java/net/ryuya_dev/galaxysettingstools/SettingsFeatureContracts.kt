@@ -37,11 +37,14 @@ internal object SettingsFeatureContracts {
         ),
     )
 
-    fun appsFilterConfirmation(loader: ClassLoader, adapter: Class<*>): Class<*> {
-        // R8 renumbers this listener when nearby classes change. Both reviewed layouts
-        // have exactly one matching Apps filter confirmation listener.
-        val matches = listOf("\$6", "\$7").mapNotNull { suffix ->
-            val name = adapter.name + suffix
+    fun appsFilterConfirmation(loader: ClassLoader, adapter: Class<*>, resolvedClassName: String? = null): Class<*> {
+        // DexKit で構造解決したクラス名を最優先で検証し、未解決時のみ従来候補へフォールバックする。
+        val candidates = buildList {
+            if (!resolvedClassName.isNullOrEmpty()) add(resolvedClassName)
+            add(adapter.name + "\$6")
+            add(adapter.name + "\$7")
+        }.distinct()
+        val matches = candidates.mapNotNull { name ->
             runCatching {
                 verify(loader, owner(name,
                     "this\$0:Lcom/android/settings/applications/manageapplications/ManageApplications\$ApplicationsAdapter;",
@@ -55,20 +58,17 @@ internal object SettingsFeatureContracts {
         return matches.single()
     }
 
-    fun installerFilter(loader: ClassLoader) {
+    fun installerFilter(loader: ClassLoader, resolvedCompositeClass: String? = null): String {
         val stateName = "com.android.settingslib.applications.ApplicationsState"
         val appFilter = loader.loadClass("$stateName\$AppFilter")
         val installed = loader.loadClass(stateName).getDeclaredField("FILTER_INSTALLED_APP_BY_USER")
         check(Modifier.isStatic(installed.modifiers) && appFilter.isAssignableFrom(installed.type)) {
             "Installed app filter type does not match: " + installed.type.name
         }
-        // One UI 7 and later use differently numbered classes for this stock predicate.
-        check(installed.type.name in setOf("$stateName\$8", "$stateName\$9")) {
-            "Unrecognized installed app filter: " + installed.type.name
-        }
+        val compositeName = resolvedCompositeClass?.takeIf { it.isNotEmpty() } ?: "$stateName\$30"
 
         verify(loader,
-            owner("$stateName\$30",
+            owner(compositeName,
                 "\$r8\$classId:I",
                 "mUnknownSourcePackageInfos:Ljava/lang/Object;",
                 "mUnknownSourcePackageNames:Ljava/lang/Object;",
@@ -82,6 +82,7 @@ internal object SettingsFeatureContracts {
                 "mCompositeFilter:Lcom/android/settingslib/applications/ApplicationsState\$AppFilter;",
             ),
         )
+        return compositeName
     }
 
     fun storageDeferral(loader: ClassLoader) = verify(loader,
@@ -114,52 +115,74 @@ internal object SettingsFeatureContracts {
         ),
     )
 
-    fun navigation(loader: ClassLoader) = verify(loader,
-        owner("com.samsung.android.settings.navigationbar.NavigationBarGesturePreference",
-            "mNavBarRadioBtn:Landroid/widget/RadioButton;",
-            "mNavBarOverlayInteractor:Lcom/samsung/android/settings/navigationbar/NavigationBarOverlayInteractor;",
-            "setGestureMode()V",
-        ),
-        owner("com.samsung.android.settings.navigationbar.NavigationBarGesturePreference\$2",
-            "this\$0:Lcom/samsung/android/settings/navigationbar/NavigationBarGesturePreference;",
-            "onCheckedChanged(Landroid/widget/CompoundButton;Z)V",
-        ),
-    )
+    fun navigation(loader: ClassLoader, resolvedListenerClass: String? = null): String {
+        val listenerName = resolvedListenerClass?.takeIf { it.isNotEmpty() }
+            ?: "com.samsung.android.settings.navigationbar.NavigationBarGesturePreference\$2"
+        verify(loader,
+            owner("com.samsung.android.settings.navigationbar.NavigationBarGesturePreference",
+                "mNavBarRadioBtn:Landroid/widget/RadioButton;",
+                "mNavBarOverlayInteractor:Lcom/samsung/android/settings/navigationbar/NavigationBarOverlayInteractor;",
+                "setGestureMode()V",
+            ),
+            owner(listenerName,
+                "this\$0:Lcom/samsung/android/settings/navigationbar/NavigationBarGesturePreference;",
+                "onCheckedChanged(Landroid/widget/CompoundButton;Z)V",
+            ),
+        )
+        return listenerName
+    }
 
-    fun nightMode(loader: ClassLoader) = verify(loader,
-        owner("com.samsung.android.settings.display.controller.SecDarkModePreferenceController",
-            "getSelectedValue()Ljava/lang/String;",
-            "isDarkModeScheduled()Z",
-        ),
-        owner("com.samsung.android.settings.display.controller.SecDarkModePreferenceController\$1",
-            "run()V",
-            "val\$uiModeManager:Landroid/app/UiModeManager;",
-            "val\$value:I",
-        ),
-        owner("com.samsung.android.settings.widget.SecHorizontalRadioPreference",
-            "mViewBoundListener:Lcom/samsung/android/settings/display/controller/SecDarkModePreferenceController\$\$ExternalSyntheticLambda0;",
-            "mCurrentValue:Landroidx/lifecycle/MutableLiveData;",
-        ),
-        owner("com.samsung.android.settings.widget.SecHorizontalRadioPreference\$\$ExternalSyntheticLambda2",
-            "onClick(Landroid/view/View;)V",
-            "f\$0:Lcom/samsung/android/settings/widget/SecHorizontalRadioPreference;",
-            "f\$1:Ljava/lang/String;",
-        ),
-    )
+    fun nightMode(
+        loader: ClassLoader,
+        resolvedCallbackClass: String? = null,
+        resolvedManagerField: String = "val\$uiModeManager",
+        resolvedModeField: String = "val\$value",
+        resolvedClickClass: String? = null,
+        resolvedPrefField: String = "f\$0",
+        resolvedValueField: String = "f\$1",
+    ) {
+        val callbackName = resolvedCallbackClass?.takeIf { it.isNotEmpty() }
+            ?: "com.samsung.android.settings.display.controller.SecDarkModePreferenceController\$1"
+        val clickName = resolvedClickClass?.takeIf { it.isNotEmpty() }
+            ?: "com.samsung.android.settings.widget.SecHorizontalRadioPreference\$\$ExternalSyntheticLambda2"
+        verify(loader,
+            owner("com.samsung.android.settings.display.controller.SecDarkModePreferenceController",
+                "getSelectedValue()Ljava/lang/String;",
+                "isDarkModeScheduled()Z",
+            ),
+            owner(callbackName,
+                "run()V",
+                "$resolvedManagerField:Landroid/app/UiModeManager;",
+                "$resolvedModeField:I",
+            ),
+            owner("com.samsung.android.settings.widget.SecHorizontalRadioPreference",
+                "mCurrentValue:Landroidx/lifecycle/MutableLiveData;",
+            ),
+            owner(clickName,
+                "onClick(Landroid/view/View;)V",
+                "$resolvedPrefField:Lcom/samsung/android/settings/widget/SecHorizontalRadioPreference;",
+                "$resolvedValueField:Ljava/lang/String;",
+            ),
+        )
+    }
 
-    fun cameraCutout(loader: ClassLoader) = verify(loader,
-        owner("com.samsung.android.settings.display.CameraCutoutFragment",
-            "mPackageListTemp:Ljava/util/List;",
-        ),
-        owner("com.samsung.android.settings.display.CameraCutoutFragment\$3",
-            "this\$0:Lcom/samsung/android/settings/display/CameraCutoutFragment;",
-            "loadAppsList()Ljava/util/List;",
-            "onPostExecute(Ljava/lang/Object;)V",
-        ),
-        owner("androidx.picker.model.AppInfoData"
-        ),
-        owner("androidx.picker.model.AppData\$ListAppDataBuilder",
-            "build()Landroidx/picker/model/AppInfoData;",
-        ),
-    )
+    fun cameraCutout(loader: ClassLoader, resolvedTaskClass: String? = null): String {
+        val taskName = resolvedTaskClass?.takeIf { it.isNotEmpty() }
+            ?: "com.samsung.android.settings.display.CameraCutoutFragment\$3"
+        verify(loader,
+            owner("com.samsung.android.settings.display.CameraCutoutFragment",
+                "mPackageListTemp:Ljava/util/List;",
+            ),
+            owner(taskName,
+                "this\$0:Lcom/samsung/android/settings/display/CameraCutoutFragment;",
+                "loadAppsList()Ljava/util/List;",
+                "onPostExecute(Ljava/lang/Object;)V",
+            ),
+            owner("androidx.picker.model.AppInfoData"),
+            owner("androidx.picker.model.AppData\$ListAppDataBuilder",
+                "build()Landroidx/picker/model/AppInfoData;",
+            ),
+        )
+        return taskName
+    }
 }

@@ -9,14 +9,36 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
+import net.ryuya_dev.galaxysettingstools.compat.DexFeatureCache
 
 /** No host API accepts package names, AppOps values, or other privileged requests. */
 class ConfigProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        val host = Binder.getCallingUid() == Process.SYSTEM_UID && callingPackage == HookEntry.SETTINGS
-        if (!host && Binder.getCallingUid() != Process.myUid()) throw SecurityException("Settings only")
+        val callingUid = Binder.getCallingUid()
+        val host = callingUid == Process.SYSTEM_UID && callingPackage == HookEntry.SETTINGS
+        val self = callingUid == Process.myUid()
+        if (method == DexFeatureCache.METHOD_READ || method == DexFeatureCache.METHOD_WRITE) {
+            if (!host && !self && !isAllowedDexCacheCaller(callingUid, callingPackage)) {
+                throw SecurityException("Hooked host only")
+            }
+            val appContext = requireNotNull(context)
+            val cacheKey = extras?.getString(DexFeatureCache.KEY_CACHE_KEY)?.takeIf { it.isNotEmpty() }
+                ?: return Bundle.EMPTY
+            return when (method) {
+                DexFeatureCache.METHOD_READ -> DexFeatureCache.readFromStore(appContext, cacheKey)
+                DexFeatureCache.METHOD_WRITE -> {
+                    val state = extras.getString(DexFeatureCache.KEY_STATE) ?: return Bundle.EMPTY
+                    val keys = extras.getStringArrayList(DexFeatureCache.KEY_KEYS).orEmpty()
+                    val values = extras.getStringArrayList(DexFeatureCache.KEY_VALUES).orEmpty()
+                    DexFeatureCache.writeToStore(appContext, cacheKey, state, keys, values)
+                    Bundle.EMPTY
+                }
+                else -> Bundle.EMPTY
+            }
+        }
+        if (!host && !self) throw SecurityException("Settings only")
         val prefs = requireNotNull(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return when (method) {
             "read" -> Bundle().apply {
@@ -51,6 +73,17 @@ class ConfigProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?): Int = throw SecurityException("Read only")
     override fun delete(uri: Uri, s: String?, a: Array<String>?): Int = throw SecurityException("Read only")
 
+    /** DexKit キャッシュ読み書きを許可するフック対象ホストかを判定する。 */
+    private fun isAllowedDexCacheCaller(callingUid: Int, callerPackage: String?): Boolean {
+        if (callerPackage == null) return false
+        if (callerPackage != HookEntry.SYSTEM_UI && callerPackage != HookEntry.LAUNCHER) return false
+        if (callingUid == Process.SYSTEM_UID) return true
+        val expectedUid = runCatching {
+            requireNotNull(context).packageManager.getPackageUid(callerPackage, 0)
+        }.getOrNull() ?: return false
+        return callingUid == expectedUid
+    }
+
     companion object {
         val URI: Uri = Uri.parse("content://net.ryuya_dev.galaxysettingstools.config/settings")
         const val PREFS = "settings_tools"
@@ -79,6 +112,9 @@ class ConfigProvider : ContentProvider() {
             if (changed) context.contentResolver.notifyChange(URI, null)
         }
         private val OLD = Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/modes")
+
+        fun callDexCache(context: Context, method: String, extras: Bundle): Bundle? =
+            runCatching { context.contentResolver.call(URI, method, null, extras) }.getOrNull()
 
         fun animationEnabled(context: Context): Boolean {
             val resolver = context.contentResolver

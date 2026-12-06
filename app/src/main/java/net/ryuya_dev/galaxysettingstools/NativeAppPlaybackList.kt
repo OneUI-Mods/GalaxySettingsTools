@@ -15,6 +15,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CompoundButton
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.WeakHashMap
@@ -36,9 +37,10 @@ internal class NativeAppPlaybackList(
     private var isDialogShowing: ((Any) -> Boolean)? = null
 
     fun install(loader: ClassLoader) {
+        val dex = SettingsDexResolvers.resolveSoundPlaybackList(app)
         val screen = loader.loadClass("com.android.settings.applications.manageapplications.ManageApplications")
         val adapter = loader.loadClass(ADAPTER)
-        val filterConfirm = loader.loadClass(adapter.name + "\$6")
+        val filterConfirm = loader.loadClass(dex?.filterConfirmClass ?: (adapter.name + "\$6"))
         val holder = loader.loadClass("com.android.settings.applications.manageapplications.ApplicationViewHolder")
         val viewHolder = loader.loadClass("androidx.recyclerview.widget.RecyclerView\$ViewHolder")
         val applicationsState = loader.loadClass("com.android.settingslib.applications.ApplicationsState")
@@ -94,7 +96,7 @@ internal class NativeAppPlaybackList(
         val createHolder = adapter.method("onCreateViewHolder", ViewGroup::class.java, Int::class.javaPrimitiveType!!)
         val bindSwitch = adapter.method("updateSwitch", holder, entry)
         val setPrefVisible = adapter.method("setUnvisiblePrefs", Boolean::class.javaPrimitiveType!!)
-        val updateMenu = screen.method("updateOptionsMenu\$1")
+        val updateMenu = screen.method(dex?.updateOptionsMenuMethod ?: "updateOptionsMenu\$1")
         val menuClick = screen.method("onOptionsItemSelected", MenuItem::class.java)
         val dialogView = builder.method("setView", View::class.java)
         val confirm = filterConfirm.method("onClick", DialogInterface::class.java, Int::class.javaPrimitiveType!!)

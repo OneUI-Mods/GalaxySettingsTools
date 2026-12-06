@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredField
 import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredMethod
 import net.ryuya_dev.galaxysettingstools.compat.compatibleMethod
@@ -37,6 +38,7 @@ class DeveloperAnimationHooks {
     private var dialog: AnimationScaleDialog? = null
     private var configObserver: ContentObserver? = null
     private var activityCallbacks: ActivityLifecycleCallbacks? = null
+    private var resolvedUpdateMethods: List<String> = UPDATE?.filterNotNull().orEmpty()
 
     fun readyForHotReload(): Boolean = !failed && dialog?.showing() != true
 
@@ -48,7 +50,7 @@ class DeveloperAnimationHooks {
             val controller = (reference as? WeakReference<*>)?.get() ?: continue
             val index = CONTROLLERS!!.indexOf(controller.javaClass.compatibleName().substringAfterLast('.'))
             if (index >= 0) {
-                val update = controller.javaClass.compatibleDeclaredMethod(UPDATE!![index])
+                val update = controller.javaClass.compatibleDeclaredMethod(resolvedUpdateMethods[index])
                 update.isAccessible = true
                 update.invoke(controller)
             }
@@ -80,16 +82,19 @@ class DeveloperAnimationHooks {
                 DexSymbols.findClass("androidx.preference.DialogPreference", false, loader)
             val click = dialogPreference.compatibleDeclaredMethod("onClick")
             check(click.returnType == Void.TYPE)
-            for (i in DeveloperAnimationHooks.CONTROLLERS!!.indices) {
+            val controllerNames = DeveloperAnimationHooks.CONTROLLERS!!.filterNotNull()
+            resolvedUpdateMethods = SettingsDexResolvers.resolveDeveloperAnimation(context, controllerNames)
+                ?.updateMethods
+                ?: DeveloperAnimationHooks.UPDATE!!.filterNotNull()
+            for (i in controllerNames.indices) {
                 val index: Int = i
                 val owner =
                     DexSymbols.findClass(
-                        "com.android.settings.development." +
-                            DeveloperAnimationHooks.CONTROLLERS[i],
+                        "com.android.settings.development." + controllerNames[i],
                         false,
                         loader,
                     )
-                val update = owner.compatibleDeclaredMethod(DeveloperAnimationHooks.UPDATE!![i])
+                val update = owner.compatibleDeclaredMethod(resolvedUpdateMethods[i])
                 val changed =
                     owner.compatibleDeclaredMethod(
                         "onPreferenceChange",

@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.Trace
 import android.widget.CompoundButton
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 import java.util.concurrent.LinkedBlockingQueue
@@ -26,11 +27,12 @@ internal class StockNavigationModeHooks {
     }
 
     fun install(app: Application, loader: ClassLoader, nightMode: StockNightModeHooks) = runCatching {
-        SettingsFeatureContracts.navigation(loader)
+        val dex = SettingsDexResolvers.resolveStockNavigationMode(app)
+        val listenerName = SettingsFeatureContracts.navigation(loader, dex?.listenerClass)
         val selector = loader.loadClass(
             "com.samsung.android.settings.navigationbar.NavigationBarGesturePreference"
         )
-        val listener = loader.loadClass(selector.name + "\$2")
+        val listener = loader.loadClass(listenerName)
         val preference = listener.getDeclaredField("this\$0").apply { isAccessible = true }
         val button = selector.getDeclaredField("mNavBarRadioBtn").apply { isAccessible = true }
         val interactor = selector.getDeclaredField("mNavBarOverlayInteractor").apply { isAccessible = true }

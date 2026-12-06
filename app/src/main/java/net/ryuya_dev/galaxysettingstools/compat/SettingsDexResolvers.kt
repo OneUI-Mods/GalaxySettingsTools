@@ -1,0 +1,415 @@
+package net.ryuya_dev.galaxysettingstools.compat
+
+import android.content.Context
+import org.luckypray.dexkit.query.enums.StringMatchType
+
+/**
+ * com.android.settings (SecSettings.apk) 向けの機能別 DexKit リゾルバー群。
+ * 各機能が独立したキャッシュキーで難読化・合成シンボル（$N / $$ExternalSyntheticLambda / lambda$）を解決する。
+ */
+internal object SettingsDexResolvers {
+
+    /** サウンド設定画面のフック対象解決結果。 */
+    data class SoundPlaybackSettingsBindings(
+        val soundSettingsClass: String,
+        val dashboardFragmentClass: String,
+        val settingsActivityClass: String,
+    )
+
+    /** アプリ別音声再生リスト（ManageApplications）の解決結果。 */
+    data class SoundPlaybackListBindings(
+        val filterConfirmClass: String,
+        val updateOptionsMenuMethod: String,
+    )
+
+    /** アプリ一覧フィルター最適化の解決結果。 */
+    data class StockAppsFilterBindings(
+        val filterConfirmClass: String,
+        val compositeFilterClass: String,
+    )
+
+    /** 開発者向けアニメーション倍率コントローラーの更新メソッド解決結果。 */
+    data class DeveloperAnimationBindings(
+        val updateMethods: List<String>,
+    )
+
+    /** トップレベル Samsung アカウントの合成メソッド解決結果。 */
+    data class StockAccountProfileBindings(
+        val profileObserverLambda: String,
+        val nestUpdateMethod: String,
+    )
+
+    /** ナビゲーションバー切替ラジオボタンリスナーの解決結果。 */
+    data class StockNavigationModeBindings(
+        val listenerClass: String,
+    )
+
+    /** ダークモード切替コントローラーの合成クラス解決結果。 */
+    data class StockNightModeBindings(
+        val callbackClass: String,
+        val managerField: String,
+        val modeField: String,
+        val clickLambdaClass: String,
+        val clickedPrefField: String,
+        val clickedValueField: String,
+    )
+
+    /** カメラカットアウト非同期ローダーの解決結果。 */
+    data class StockCameraCutoutBindings(
+        val taskClass: String,
+    )
+
+    private const val SOUND_SETTINGS_DEFAULT = "com.samsung.android.settings.asbase.audio.SoundSettings"
+    private const val DASHBOARD_FRAGMENT_DEFAULT = "com.android.settings.dashboard.DashboardFragment"
+    private const val SETTINGS_ACTIVITY_DEFAULT = "com.android.settings.SettingsActivity"
+    private const val MANAGE_APPS_CLASS = "com.android.settings.applications.manageapplications.ManageApplications"
+    private const val ADAPTER_CLASS = "$MANAGE_APPS_CLASS\$ApplicationsAdapter"
+    private const val APPS_STATE_CLASS = "com.android.settingslib.applications.ApplicationsState"
+    private const val ACCOUNT_CONTROLLER_CLASS =
+        "com.samsung.android.settings.homepage.TopLevelSamsungAccountPreferenceController"
+    private const val NAV_PREF_CLASS =
+        "com.samsung.android.settings.navigationbar.NavigationBarGesturePreference"
+    private const val DARK_CONTROLLER_CLASS =
+        "com.samsung.android.settings.display.controller.SecDarkModePreferenceController"
+    private const val HORIZONTAL_RADIO_CLASS =
+        "com.samsung.android.settings.widget.SecHorizontalRadioPreference"
+    private const val CAMERA_CUTOUT_CLASS =
+        "com.samsung.android.settings.display.CameraCutoutFragment"
+
+    /** 機能: sound_playback_settings */
+    fun resolveSoundPlaybackSettings(context: Context): SoundPlaybackSettingsBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "sound_playback_settings") { bridge ->
+            val soundClass = bridge.findClass {
+                searchPackages("com.samsung.android.settings.asbase.audio")
+                matcher {
+                    superClass = DASHBOARD_FRAGMENT_DEFAULT
+                    usingStrings("top_level_sounds", "SoundSettings")
+                }
+            }.singleOrNull()?.name ?: return@resolve null
+
+            val dashboardClass = bridge.findClass {
+                searchPackages("com.android.settings.dashboard")
+                matcher {
+                    className = DASHBOARD_FRAGMENT_DEFAULT
+                    methods {
+                        add {
+                            name = "refreshAllPreferences"
+                            paramTypes("java.lang.String")
+                            returnType = "void"
+                        }
+                    }
+                }
+            }.singleOrNull()?.name ?: DASHBOARD_FRAGMENT_DEFAULT
+
+            val settingsActivity = bridge.findClass {
+                searchPackages("com.android.settings")
+                matcher { className = SETTINGS_ACTIVITY_DEFAULT }
+            }.singleOrNull()?.name ?: SETTINGS_ACTIVITY_DEFAULT
+
+            mapOf(
+                "sound" to soundClass,
+                "dashboard" to dashboardClass,
+                "activity" to settingsActivity,
+            )
+        } ?: return null
+
+        val sound = raw["sound"] ?: SOUND_SETTINGS_DEFAULT
+        val dashboard = raw["dashboard"] ?: DASHBOARD_FRAGMENT_DEFAULT
+        val activity = raw["activity"] ?: SETTINGS_ACTIVITY_DEFAULT
+        return SoundPlaybackSettingsBindings(sound, dashboard, activity)
+    }
+
+    /** 機能: sound_playback_list */
+    fun resolveSoundPlaybackList(context: Context): SoundPlaybackListBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "sound_playback_list") { bridge ->
+            val filterConfirm = findAppsFilterConfirmClass(bridge) ?: return@resolve null
+            val updateMenu = bridge.findMethod {
+                searchPackages("com.android.settings.applications.manageapplications")
+                matcher {
+                    declaredClass = MANAGE_APPS_CLASS
+                    name("updateOptionsMenu", StringMatchType.StartsWith)
+                    returnType = "void"
+                    paramCount = 0
+                }
+            }.singleOrNull()?.name ?: return@resolve null
+
+            mapOf(
+                "filterConfirm" to filterConfirm,
+                "updateMenu" to updateMenu,
+            )
+        } ?: return null
+
+        val filterConfirm = raw["filterConfirm"] ?: return null
+        val updateMenu = raw["updateMenu"] ?: return null
+        return SoundPlaybackListBindings(filterConfirm, updateMenu)
+    }
+
+    /** 機能: stock_apps_filter */
+    fun resolveStockAppsFilter(context: Context): StockAppsFilterBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "stock_apps_filter") { bridge ->
+            val filterConfirm = findAppsFilterConfirmClass(bridge) ?: return@resolve null
+            val composite = bridge.findClass {
+                searchPackages("com.android.settingslib.applications")
+                matcher {
+                    className("$APPS_STATE_CLASS\$", StringMatchType.StartsWith)
+                    interfaces { add("$APPS_STATE_CLASS\$AppFilter") }
+                    fields {
+                        add {
+                            name = "\$r8\$classId"
+                            type = "int"
+                        }
+                        add {
+                            name = "mUnknownSourcePackageInfos"
+                            type = "java.lang.Object"
+                        }
+                        add {
+                            name = "mUnknownSourcePackageNames"
+                            type = "java.lang.Object"
+                        }
+                    }
+                    methods {
+                        add {
+                            name = "filterApp"
+                            paramTypes("$APPS_STATE_CLASS\$AppEntry")
+                            returnType = "boolean"
+                        }
+                    }
+                }
+            }.singleOrNull()?.name
+
+            buildMap {
+                put("filterConfirm", filterConfirm)
+                if (composite != null) put("composite", composite)
+            }
+        } ?: return null
+
+        val filterConfirm = raw["filterConfirm"] ?: return null
+        return StockAppsFilterBindings(
+            filterConfirmClass = filterConfirm,
+            compositeFilterClass = raw["composite"].orEmpty(),
+        )
+    }
+
+    /** 機能: developer_animation */
+    fun resolveDeveloperAnimation(context: Context, controllerSimpleNames: List<String>): DeveloperAnimationBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "developer_animation") { bridge ->
+            val resolved = LinkedHashMap<String, String>()
+            for (shortName in controllerSimpleNames) {
+                val fqcn = "com.android.settings.development.$shortName"
+                val method = bridge.findMethod {
+                    searchPackages("com.android.settings.development")
+                    matcher {
+                        declaredClass = fqcn
+                        name("updateAnimationScaleValue", StringMatchType.StartsWith)
+                        returnType = "void"
+                        paramCount = 0
+                    }
+                }.singleOrNull()?.name ?: return@resolve null
+                resolved[shortName] = method
+            }
+            resolved
+        } ?: return null
+
+        val methods = controllerSimpleNames.map { raw[it] ?: return null }
+        return DeveloperAnimationBindings(methods)
+    }
+
+    /** 機能: stock_account_profile */
+    fun resolveStockAccountProfile(context: Context): StockAccountProfileBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "stock_account_profile") { bridge ->
+            val observerLambda = bridge.findMethod {
+                searchPackages("com.samsung.android.settings.homepage")
+                matcher {
+                    declaredClass = ACCOUNT_CONTROLLER_CLASS
+                    name("lambda\$getProfileDataObserver\$", StringMatchType.StartsWith)
+                    returnType = "void"
+                    paramCount = 0
+                }
+            }.singleOrNull()?.name ?: return@resolve null
+
+            val nestUpdate = bridge.findMethod {
+                searchPackages("com.samsung.android.settings.homepage")
+                matcher {
+                    declaredClass = ACCOUNT_CONTROLLER_CLASS
+                    name("updatePreference", StringMatchType.Contains)
+                    paramTypes(ACCOUNT_CONTROLLER_CLASS)
+                    returnType = "void"
+                }
+            }.singleOrNull()?.name ?: return@resolve null
+
+            mapOf(
+                "observerLambda" to observerLambda,
+                "nestUpdate" to nestUpdate,
+            )
+        } ?: return null
+
+        val observer = raw["observerLambda"] ?: return null
+        val nest = raw["nestUpdate"] ?: return null
+        return StockAccountProfileBindings(observer, nest)
+    }
+
+    /** 機能: stock_navigation_mode */
+    fun resolveStockNavigationMode(context: Context): StockNavigationModeBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "stock_navigation_mode") { bridge ->
+            val listener = bridge.findClass {
+                searchPackages("com.samsung.android.settings.navigationbar")
+                matcher {
+                    className("$NAV_PREF_CLASS\$", StringMatchType.StartsWith)
+                    interfaces { add("android.widget.CompoundButton\$OnCheckedChangeListener") }
+                    fields {
+                        add {
+                            name = "this\$0"
+                            type = NAV_PREF_CLASS
+                        }
+                    }
+                    methods {
+                        add {
+                            name = "onCheckedChanged"
+                            paramTypes("android.widget.CompoundButton", "boolean")
+                            returnType = "void"
+                        }
+                    }
+                }
+            }.singleOrNull()?.name ?: return@resolve null
+
+            mapOf("listener" to listener)
+        } ?: return null
+
+        val listener = raw["listener"] ?: return null
+        return StockNavigationModeBindings(listener)
+    }
+
+    /** 機能: stock_night_mode */
+    fun resolveStockNightMode(context: Context): StockNightModeBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "stock_night_mode") { bridge ->
+            val callback = bridge.findClass {
+                searchPackages("com.samsung.android.settings.display.controller")
+                matcher {
+                    className("$DARK_CONTROLLER_CLASS\$", StringMatchType.StartsWith)
+                    interfaces { add("java.lang.Runnable") }
+                    fields {
+                        add { type = "android.app.UiModeManager" }
+                        add { type = "int" }
+                    }
+                    methods {
+                        add {
+                            name = "run"
+                            paramCount = 0
+                            returnType = "void"
+                        }
+                    }
+                }
+            }.singleOrNull() ?: return@resolve null
+
+            val managerField = callback.fields.singleOrNull {
+                it.typeName == "android.app.UiModeManager"
+            }?.name ?: return@resolve null
+            val modeField = callback.fields.singleOrNull {
+                it.typeName == "int" && !it.name.startsWith("\$r8\$")
+            }?.name ?: return@resolve null
+
+            val clickLambda = bridge.findClass {
+                searchPackages("com.samsung.android.settings.widget")
+                matcher {
+                    className("$HORIZONTAL_RADIO_CLASS\$", StringMatchType.StartsWith)
+                    interfaces { add("android.view.View\$OnClickListener") }
+                    fields {
+                        add { type = HORIZONTAL_RADIO_CLASS }
+                        add { type = "java.lang.String" }
+                    }
+                    methods {
+                        add {
+                            name = "onClick"
+                            paramTypes("android.view.View")
+                            returnType = "void"
+                        }
+                    }
+                }
+            }.singleOrNull() ?: return@resolve null
+
+            val clickedPrefField = clickLambda.fields.singleOrNull {
+                it.typeName == HORIZONTAL_RADIO_CLASS
+            }?.name ?: return@resolve null
+            val clickedValueField = clickLambda.fields.singleOrNull {
+                it.typeName == "java.lang.String"
+            }?.name ?: return@resolve null
+
+            mapOf(
+                "callback" to callback.name,
+                "managerField" to managerField,
+                "modeField" to modeField,
+                "clickLambda" to clickLambda.name,
+                "clickedPrefField" to clickedPrefField,
+                "clickedValueField" to clickedValueField,
+            )
+        } ?: return null
+
+        return StockNightModeBindings(
+            callbackClass = raw["callback"] ?: return null,
+            managerField = raw["managerField"] ?: return null,
+            modeField = raw["modeField"] ?: return null,
+            clickLambdaClass = raw["clickLambda"] ?: return null,
+            clickedPrefField = raw["clickedPrefField"] ?: return null,
+            clickedValueField = raw["clickedValueField"] ?: return null,
+        )
+    }
+
+    /** 機能: stock_camera_cutout */
+    fun resolveStockCameraCutout(context: Context): StockCameraCutoutBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "stock_camera_cutout") { bridge ->
+            val task = bridge.findClass {
+                searchPackages("com.samsung.android.settings.display")
+                matcher {
+                    className("$CAMERA_CUTOUT_CLASS\$", StringMatchType.StartsWith)
+                    superClass = "android.os.AsyncTask"
+                    fields {
+                        add {
+                            name = "this\$0"
+                            type = CAMERA_CUTOUT_CLASS
+                        }
+                    }
+                    methods {
+                        add {
+                            name = "loadAppsList"
+                            paramCount = 0
+                        }
+                        add {
+                            name = "onPostExecute"
+                            paramTypes("java.lang.Object")
+                            returnType = "void"
+                        }
+                    }
+                }
+            }.singleOrNull()?.name ?: return@resolve null
+
+            mapOf("task" to task)
+        } ?: return null
+
+        val task = raw["task"] ?: return null
+        return StockCameraCutoutBindings(task)
+    }
+
+    /** ManageApplications$ApplicationsAdapter 内のフィルター確定 DialogInterface.OnClickListener を構造一致で特定する。 */
+    private fun findAppsFilterConfirmClass(bridge: org.luckypray.dexkit.DexKitBridge): String? =
+        bridge.findClass {
+            searchPackages("com.android.settings.applications.manageapplications")
+            matcher {
+                className("$ADAPTER_CLASS\$", StringMatchType.StartsWith)
+                interfaces { add("android.content.DialogInterface\$OnClickListener") }
+                fields {
+                    add {
+                        name = "this\$0"
+                        type = ADAPTER_CLASS
+                    }
+                    add { type = "androidx.appcompat.widget.SwitchCompat" }
+                }
+                methods {
+                    add {
+                        name = "onClick"
+                        paramTypes("android.content.DialogInterface", "int")
+                        returnType = "void"
+                    }
+                }
+            }
+        }.singleOrNull()?.name
+}

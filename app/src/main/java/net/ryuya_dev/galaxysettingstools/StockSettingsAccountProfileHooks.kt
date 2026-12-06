@@ -2,6 +2,7 @@ package net.ryuya_dev.galaxysettingstools
 
 import android.accounts.Account
 import android.accounts.AccountManager
+import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.drawable.Drawable
@@ -10,6 +11,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Trace
 import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredField
 import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredMethod
 import java.lang.ref.WeakReference
@@ -28,9 +30,10 @@ internal class StockSettingsAccountProfileHooks(private val main: Handler) {
         sessions.clear()
     }
 
-    fun install(loader: ClassLoader): Boolean {
+    fun install(app: Application, loader: ClassLoader): Boolean {
         val handles = mutableListOf<ModernHook.Handle>()
         try {
+            val dex = SettingsDexResolvers.resolveStockAccountProfile(app)
             val controller = DexSymbols.findClass(
                 "com.samsung.android.settings.homepage.TopLevelSamsungAccountPreferenceController", false, loader,
             )
@@ -58,8 +61,8 @@ internal class StockSettingsAccountProfileHooks(private val main: Handler) {
             val callers = listOf(
                 update,
                 controller.compatibleDeclaredMethod("updateState", rowClass),
-                controller.compatibleDeclaredMethod("lambda\$getProfileDataObserver\$1"),
-                controller.compatibleDeclaredMethod("-\$\$Nest\$mupdatePreference", controller),
+                controller.compatibleDeclaredMethod(dex?.profileObserverLambda ?: "lambda\$getProfileDataObserver\$1"),
+                controller.compatibleDeclaredMethod(dex?.nestUpdateMethod ?: "-\$\$Nest\$mupdatePreference", controller),
                 manager.compatibleDeclaredMethod("deleteSuggestions"),
                 managerCallback.compatibleDeclaredMethod("handleMessage", Message::class.java),
             )

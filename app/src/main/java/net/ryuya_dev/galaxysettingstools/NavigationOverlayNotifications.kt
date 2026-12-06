@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Looper
+import net.ryuya_dev.galaxysettingstools.compat.DexFeatureCache
 import java.util.WeakHashMap
 
 internal object NavigationOverlayNotifications {
@@ -22,13 +23,19 @@ internal object NavigationOverlayNotifications {
         val assets = NavigationOverlayAssets(loader)
         val initialPaths = assets.paths(app)
         val previousPaths = WeakHashMap<Any, List<String>>()
-        val fragments = NavigationFragmentReload.install(loader)
-        val nightNavigation = NightModeNavigationRefresh.install(loader)
-        val nightMode = NightModeTransitionHooks.install(app, loader) { nightNavigation?.fadeStarted(it) }
+        var fragments: NavigationFragmentReload? = null
+        var nightNavigation: NightModeNavigationRefresh? = null
+        var nightMode: NightModeTransitionHooks? = null
+        var shade: NightModeShadeRendering? = null
+        DexFeatureCache.withLazyBridge(app.applicationInfo.sourceDir) {
+            fragments = NavigationFragmentReload.install(app, loader)
+            nightNavigation = NightModeNavigationRefresh.install(loader)
+            nightMode = NightModeTransitionHooks.install(app, loader) { nightNavigation?.fadeStarted(it) }
+            shade = NightModeShadeRendering.install(app, loader)
+        }
         val nightNotifications = NightModeNotificationHooks.install(loader)
         val nightVolume = NightModeVolumePanelHooks.install(app, loader)
         val quickPanel = NightModeQuickPanelHooks.install(loader)
-        val shade = NightModeShadeRendering.install(loader)
         val windows = NightModeBarRelayout.install(loader)
         val main = Looper.getMainLooper()
         var navigationOnly = false
@@ -73,7 +80,7 @@ internal object NavigationOverlayNotifications {
             try {
                 chain.proceed()
             } finally {
-                if (previousNight != null) nightNavigation.setConfigurationMode(previousNight)
+                if (previousNight != null) nightNavigation?.setConfigurationMode(previousNight)
                 navigationOnly = outer
             }
         }

@@ -1,5 +1,6 @@
 package net.ryuya_dev.galaxysettingstools
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -7,6 +8,7 @@ import android.os.Trace
 import android.view.Display
 import android.view.View
 import android.view.ViewTreeObserver
+import net.ryuya_dev.galaxysettingstools.compat.SystemUiDexResolvers
 import java.lang.ref.WeakReference
 
 internal class NightModeShadeRendering private constructor() {
@@ -28,10 +30,11 @@ internal class NightModeShadeRendering private constructor() {
         }
     }
 
-    private fun hook(loader: ClassLoader) {
+    private fun hook(app: Context, loader: ClassLoader) {
+        val dex = SystemUiDexResolvers.resolveNightModeShade(app)
         val stack = loader.loadClass("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout")
         val controller = loader.loadClass(stack.name + "Controller")
-        val listener = loader.loadClass(controller.name + "\$10")
+        val listener = loader.loadClass(dex?.listenerClass ?: (controller.name + "\$10"))
         val listenerOwner = listener.getDeclaredField("this\$0").apply { isAccessible = true }
         val viewField = controller.getDeclaredField("mView").apply { isAccessible = true }
         val onColors = listener.getDeclaredMethod("onUiModeChanged").apply { isAccessible = true }
@@ -180,8 +183,8 @@ internal class NightModeShadeRendering private constructor() {
         private const val STATUS_BAR_SHADE = 0
         private const val CLOSED_LAYOUT_DELAY_MS = 120L
 
-        fun install(loader: ClassLoader): NightModeShadeRendering? = runCatching {
-            NightModeShadeRendering().apply { hook(loader) }
+        fun install(app: Context, loader: ClassLoader): NightModeShadeRendering? = runCatching {
+            NightModeShadeRendering().apply { hook(app, loader) }
         }.onFailure {
             HookEntry.log("NIGHT_MODE_SHADE_RENDERING_UNAVAILABLE " + it.javaClass.simpleName + ": " + it.message)
         }.getOrNull()

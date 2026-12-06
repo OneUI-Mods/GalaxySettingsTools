@@ -1,7 +1,9 @@
 package net.ryuya_dev.galaxysettingstools
 
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Looper
+import net.ryuya_dev.galaxysettingstools.compat.SystemUiDexResolvers
 
 internal class NavigationFragmentReload private constructor() {
     private data class Change(
@@ -19,14 +21,15 @@ internal class NavigationFragmentReload private constructor() {
         }
     }
 
-    private fun hook(loader: ClassLoader) {
+    private fun hook(app: Context, loader: ClassLoader) {
+        val dex = SystemUiDexResolvers.resolveNavigationFragmentReload(app)
         val host = loader.loadClass("com.android.systemui.fragments.FragmentHostManager")
         val hostState = loader.loadClass("com.android.systemui.fragments.FragmentService\$FragmentHostState")
-        val callback = loader.loadClass(hostState.name + "\$\$ExternalSyntheticLambda0")
+        val callback = loader.loadClass(dex?.callbackClass ?: (hostState.name + "\$\$ExternalSyntheticLambda0"))
         val fragmentHost = hostState.getDeclaredField("mFragmentHostManager").apply { isAccessible = true }
         val changes = host.getDeclaredField("mConfigChanges").apply { isAccessible = true }
-        val callbackHost = callback.getDeclaredField("f\$0").apply { isAccessible = true }
-        val callbackConfiguration = callback.getDeclaredField("f\$1").apply { isAccessible = true }
+        val callbackHost = callback.getDeclaredField(dex?.hostField ?: "f\$0").apply { isAccessible = true }
+        val callbackConfiguration = callback.getDeclaredField(dex?.configField ?: "f\$1").apply { isAccessible = true }
         val lastConfiguration = changes.type.getDeclaredField("mLastConfiguration").apply { isAccessible = true }
         val reloadFlags = changes.type.getDeclaredField("mFlags").apply { isAccessible = true }
         val apply = changes.type.getDeclaredMethod("applyNewConfig", Configuration::class.java)
@@ -78,8 +81,8 @@ internal class NavigationFragmentReload private constructor() {
         before.diff(after) and NavigationOverlayAssets.CONFIG_ASSETS_PATHS != 0
 
     companion object {
-        fun install(loader: ClassLoader): NavigationFragmentReload? = runCatching {
-            NavigationFragmentReload().apply { hook(loader) }
+        fun install(app: Context, loader: ClassLoader): NavigationFragmentReload? = runCatching {
+            NavigationFragmentReload().apply { hook(app, loader) }
         }.onFailure {
             HookEntry.log("NAVIGATION_FRAGMENT_RELOAD_UNAVAILABLE " + it.javaClass.simpleName + ": " + it.message)
         }.getOrNull()
