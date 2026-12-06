@@ -44,6 +44,7 @@ class ConfigProvider : ContentProvider() {
             "read" -> Bundle().apply {
                 putBoolean("enabled", prefs.getBoolean(ANIMATION, true))
                 putBoolean("configured", prefs.contains(ANIMATION))
+                putBoolean(BATTERY_HEALTH_INFO, prefs.getBoolean(BATTERY_HEALTH_INFO, true))
             }
             "migrate" -> {
                 val fallback = extras?.getBoolean("enabled", true) ?: true
@@ -88,9 +89,11 @@ class ConfigProvider : ContentProvider() {
         val URI: Uri = Uri.parse("content://net.ryuya_dev.galaxysettingstools.config/settings")
         const val PREFS = "settings_tools"
         const val ANIMATION = "animation_editor"
+        const val BATTERY_HEALTH_INFO = "battery_health_info"
         const val ACTIVE_VERSION = "active_version"
         const val BOOT = "boot"
         private val animationLock = Any()
+        private val batteryHealthLock = Any()
         @Volatile private var knownBoot = -1
 
         fun bootCount(context: Context): Int {
@@ -110,6 +113,29 @@ class ConfigProvider : ContentProvider() {
                 }
             }
             if (changed) context.contentResolver.notifyChange(URI, null)
+        }
+
+        /** 端末情報のバッテリー詳細表示トグルを保存し変更を通知する。 */
+        fun saveBatteryHealthInfo(context: Context, enabled: Boolean) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val changed = synchronized(batteryHealthLock) {
+                if (prefs.contains(BATTERY_HEALTH_INFO) &&
+                    prefs.getBoolean(BATTERY_HEALTH_INFO, true) == enabled
+                ) false
+                else {
+                    prefs.edit().putBoolean(BATTERY_HEALTH_INFO, enabled).apply()
+                    true
+                }
+            }
+            if (changed) context.contentResolver.notifyChange(URI, null)
+        }
+
+        /** 設定アプリ側からバッテリー詳細表示機能の有効状態を読み取る。 */
+        fun batteryHealthInfoEnabled(context: Context): Boolean {
+            val reply = runCatching {
+                context.contentResolver.call(URI, "read", null, null)
+            }.getOrNull() ?: return true
+            return reply.getBoolean(BATTERY_HEALTH_INFO, true)
         }
         private val OLD = Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/modes")
 

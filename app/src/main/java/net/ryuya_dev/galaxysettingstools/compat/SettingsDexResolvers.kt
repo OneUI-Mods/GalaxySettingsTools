@@ -59,6 +59,15 @@ internal object SettingsDexResolvers {
         val taskClass: String,
     )
 
+    /** 端末情報のバッテリー詳細情報フック対象解決結果。 */
+    data class BatteryHealthInfoBindings(
+        val utilsClass: String,
+        val availableMethod: String,
+        val healthControllerClass: String,
+        val healthValuesMethod: String,
+        val fragmentClass: String,
+    )
+
     private const val SOUND_SETTINGS_DEFAULT = "com.samsung.android.settings.asbase.audio.SoundSettings"
     private const val DASHBOARD_FRAGMENT_DEFAULT = "com.android.settings.dashboard.DashboardFragment"
     private const val SETTINGS_ACTIVITY_DEFAULT = "com.android.settings.SettingsActivity"
@@ -75,6 +84,12 @@ internal object SettingsDexResolvers {
         "com.samsung.android.settings.widget.SecHorizontalRadioPreference"
     private const val CAMERA_CUTOUT_CLASS =
         "com.samsung.android.settings.display.CameraCutoutFragment"
+    private const val BATTERY_INFO_PACKAGE =
+        "com.samsung.android.settings.deviceinfo.batteryinfo"
+    private const val BATTERY_UTILS_DEFAULT = "$BATTERY_INFO_PACKAGE.BatteryInfoUtils"
+    private const val BATTERY_HEALTH_CONTROLLER_DEFAULT =
+        "$BATTERY_INFO_PACKAGE.BatteryHealthPreferenceController"
+    private const val BATTERY_FRAGMENT_DEFAULT = "$BATTERY_INFO_PACKAGE.SecBatteryInfoFragment"
 
     /** 機能: sound_playback_settings */
     fun resolveSoundPlaybackSettings(context: Context): SoundPlaybackSettingsBindings? {
@@ -387,6 +402,59 @@ internal object SettingsDexResolvers {
 
         val task = raw["task"] ?: return null
         return StockCameraCutoutBindings(task)
+    }
+
+    /** 機能: battery_health_info */
+    fun resolveBatteryHealthInfo(context: Context): BatteryHealthInfoBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "battery_health_info") { bridge ->
+            val available = bridge.findMethod {
+                searchPackages(BATTERY_INFO_PACKAGE)
+                matcher {
+                    name = "isAvailableBatteryRegulatory"
+                    paramTypes("android.content.Context")
+                    returnType = "boolean"
+                }
+            }.singleOrNull() ?: return@resolve null
+
+            val healthController = bridge.findClass {
+                searchPackages(BATTERY_INFO_PACKAGE)
+                matcher {
+                    fields { add { name = "mBatteryManager"; type = "android.os.BatteryManager" } }
+                    usingStrings("bm.SEM_BATTERY_PROPERTY_BSOH : ")
+                    methods {
+                        add {
+                            name = "getBatteryRegulatoryValues"
+                            paramCount = 0
+                            returnType = "java.util.List"
+                        }
+                    }
+                }
+            }.singleOrNull()?.name ?: BATTERY_HEALTH_CONTROLLER_DEFAULT
+
+            val fragment = bridge.findClass {
+                searchPackages(BATTERY_INFO_PACKAGE)
+                matcher {
+                    usingStrings("SecBatteryInfoFragment")
+                    methods { add { name = "onCreateOptionsMenu" } }
+                }
+            }.singleOrNull()?.name ?: BATTERY_FRAGMENT_DEFAULT
+
+            mapOf(
+                "utils" to available.declaredClassName,
+                "availableMethod" to available.methodName,
+                "healthController" to healthController,
+                "healthValuesMethod" to "getBatteryRegulatoryValues",
+                "fragment" to fragment,
+            )
+        } ?: return null
+
+        return BatteryHealthInfoBindings(
+            utilsClass = raw["utils"] ?: BATTERY_UTILS_DEFAULT,
+            availableMethod = raw["availableMethod"] ?: "isAvailableBatteryRegulatory",
+            healthControllerClass = raw["healthController"] ?: BATTERY_HEALTH_CONTROLLER_DEFAULT,
+            healthValuesMethod = raw["healthValuesMethod"] ?: "getBatteryRegulatoryValues",
+            fragmentClass = raw["fragment"] ?: BATTERY_FRAGMENT_DEFAULT,
+        )
     }
 
     /** ManageApplications$ApplicationsAdapter 内のフィルター確定 DialogInterface.OnClickListener を構造一致で特定する。 */

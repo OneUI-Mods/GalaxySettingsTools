@@ -21,12 +21,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var setup: View
     private lateinit var animation: MaterialSwitch
+    private lateinit var batteryHealth: MaterialSwitch
     private var renderedReady: Boolean? = null
 
     private val preferencesChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             ConfigProvider.ACTIVE_VERSION, ConfigProvider.BOOT -> updateStatus()
             ConfigProvider.ANIMATION -> animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
+            ConfigProvider.BATTERY_HEALTH_INFO ->
+                batteryHealth.isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
         }
     }
 
@@ -50,6 +53,13 @@ class MainActivity : AppCompatActivity() {
             isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
             setOnCheckedChangeListener { _, on -> ConfigProvider.saveAnimation(this@MainActivity, on) }
         }
+        batteryHealth = requireViewById<MaterialSwitch>(R.id.battery_health_info).apply {
+            isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
+            setOnCheckedChangeListener { _, on -> ConfigProvider.saveBatteryHealthInfo(this@MainActivity, on) }
+        }
+        requireViewById<View>(R.id.open_battery_info).setOnClickListener {
+            openBatteryInfo()
+        }
         requireViewById<View>(R.id.open_developer_options).setOnClickListener {
             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
         }
@@ -66,6 +76,7 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         prefs.registerOnSharedPreferenceChangeListener(preferencesChanged)
         animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
+        batteryHealth.isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
         updateStatus()
     }
 
@@ -88,5 +99,12 @@ class MainActivity : AppCompatActivity() {
         status.setTextColor(MaterialColors.getColor(status, foreground))
         status.setText(if (active) R.string.status_ready else R.string.status_waiting)
         setup.visibility = if (active) View.GONE else View.VISIBLE
+    }
+
+    /** 端末情報のバッテリー情報画面を直接開く（非対応時は端末情報画面へフォールバック）。 */
+    private fun openBatteryInfo() {
+        val direct = Intent().setClassName("com.android.settings", "com.android.settings.Settings\$BatteryInfoActivity")
+        runCatching { startActivity(direct) }
+            .onFailure { startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) }
     }
 }
