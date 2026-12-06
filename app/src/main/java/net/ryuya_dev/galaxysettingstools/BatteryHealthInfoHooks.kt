@@ -120,20 +120,29 @@ internal class BatteryHealthInfoHooks {
             context.createPackageContext(BuildConfig.APPLICATION_ID, 0)
         }.getOrNull() ?: context
 
-        val descPref = findPref.invoke(screen, "battery_capacity_typical_desc")
-        val firstDatePref = findPref.invoke(screen, "battery_first_date")
-        val getOrder = findMethodInHierarchy(prefClass, "getOrder")
+        val setOrderingAsAdded =
+            findMethodInHierarchy(groupClass, "setOrderingAsAdded", Boolean::class.javaPrimitiveType!!)
         val setOrder = findMethodInHierarchy(prefClass, "setOrder", Int::class.javaPrimitiveType!!)
-        val baseOrder = when {
-            firstDatePref != null && getOrder != null -> (getOrder.invoke(firstDatePref) as? Int ?: 80) + 1
-            descPref != null && getOrder != null -> (getOrder.invoke(descPref) as? Int ?: 90) - 2
-            else -> 85
-        }
-        // 注釈テキスト (battery_capacity_typical_desc) が常に最下部に並ぶよう順序を後ろへ調整する。
-        if (descPref != null && getOrder != null && setOrder != null) {
-            val descOrder = getOrder.invoke(descPref) as? Int ?: 90
-            if (descOrder <= baseOrder + 2) {
-                setOrder.invoke(descPref, baseOrder + 10)
+        setOrderingAsAdded?.invoke(screen, false)
+
+        // 現在の状態 → 性能・最大容量 → 容量(mAh) → 使用回数・日付 → 注釈 の順に見やすく整列する。
+        val preferredOrders = listOf(
+            "battery_status" to 10,
+            "battery_level" to 20,
+            "battery_life" to 30,
+            "battery_health_state" to 40,
+            // 45: バッテリー最大容量 (ASOC)
+            "battery_capacity" to 50,
+            // 55: 推定フル充電容量 (mAh)
+            "battery_cycle" to 60,
+            "battery_manufacture_date" to 70,
+            "battery_first_date" to 80,
+            "battery_capacity_typical_desc" to 100,
+        )
+        if (setOrder != null) {
+            for ((prefKey, order) in preferredOrders) {
+                val pref = findPref.invoke(screen, prefKey) ?: continue
+                setOrder.invoke(pref, order)
             }
         }
 
@@ -148,7 +157,7 @@ internal class BatteryHealthInfoHooks {
             key = KEY_ASOC,
             title = moduleContext.getString(R.string.battery_asoc_title),
             summary = asocValue,
-            order = baseOrder,
+            order = 45,
         )
 
         val fullCapValue = readFullCapacitySummary()
@@ -162,7 +171,7 @@ internal class BatteryHealthInfoHooks {
             key = KEY_FULL_CAPACITY,
             title = moduleContext.getString(R.string.battery_full_capacity_title),
             summary = fullCapValue,
-            order = baseOrder + 1,
+            order = 55,
         )
     }
 

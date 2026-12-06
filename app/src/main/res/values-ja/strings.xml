@@ -26,8 +26,8 @@
     <string name="stock_size_partial">一部のアプリの容量を集計中…</string>
   <string name="module_note_settings_only">Vectorでこのモジュールを「設定」に有効にしてください。</string>
   <string name="battery_health_info_title">バッテリー詳細情報</string>
-  <string name="battery_health_info_summary">端末情報の「バッテリー情報」にバッテリー性能（%）・使用回数・製造日・最初の使用日・劣化具合（ASOC）・推定フル充電容量を表示します。</string>
+  <string name="battery_health_info_summary">端末情報の「バッテリー情報」にバッテリー性能（%）・バッテリー最大容量・使用回数・製造日・最初の使用日・推定フル充電容量を表示します。</string>
   <string name="open_battery_info">バッテリー情報を開く</string>
-  <string name="battery_asoc_title">バッテリー劣化具合 (ASOC)</string>
+  <string name="battery_asoc_title">バッテリー最大容量</string>
   <string name="battery_full_capacity_title">推定フル充電容量</string>
 </resources>

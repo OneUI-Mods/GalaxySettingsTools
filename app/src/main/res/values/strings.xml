@@ -27,8 +27,8 @@
     <string name="stock_size_partial">Calculating storage for some apps…</string>
   <string name="module_note_settings_only">Enable this module for Settings in Vector.</string>
   <string name="battery_health_info_title">Battery health details</string>
-  <string name="battery_health_info_summary">Show battery health (%), cycle count, manufacture date, first used date, ASOC, and estimated full capacity in About phone › Battery information.</string>
+  <string name="battery_health_info_summary">Show battery health (%), maximum capacity, cycle count, manufacture date, first used date, and estimated full capacity in About phone › Battery information.</string>
   <string name="open_battery_info">Open Battery information</string>
-  <string name="battery_asoc_title">Battery capacity health (ASOC)</string>
+  <string name="battery_asoc_title">Maximum battery capacity</string>
   <string name="battery_full_capacity_title">Estimated full charge capacity</string>
 </resources>
