@@ -45,6 +45,7 @@ class ConfigProvider : ContentProvider() {
                 putBoolean("enabled", prefs.getBoolean(ANIMATION, true))
                 putBoolean("configured", prefs.contains(ANIMATION))
                 putBoolean(BATTERY_HEALTH_INFO, prefs.getBoolean(BATTERY_HEALTH_INFO, true))
+                putBoolean(RUNNING_SERVICES_FIX, prefs.getBoolean(RUNNING_SERVICES_FIX, true))
             }
             "migrate" -> {
                 val fallback = extras?.getBoolean("enabled", true) ?: true
@@ -90,10 +91,12 @@ class ConfigProvider : ContentProvider() {
         const val PREFS = "settings_tools"
         const val ANIMATION = "animation_editor"
         const val BATTERY_HEALTH_INFO = "battery_health_info"
+        const val RUNNING_SERVICES_FIX = "running_services_fix"
         const val ACTIVE_VERSION = "active_version"
         const val BOOT = "boot"
         private val animationLock = Any()
         private val batteryHealthLock = Any()
+        private val runningServicesLock = Any()
         @Volatile private var knownBoot = -1
 
         fun bootCount(context: Context): Int {
@@ -136,6 +139,29 @@ class ConfigProvider : ContentProvider() {
                 context.contentResolver.call(URI, "read", null, null)
             }.getOrNull() ?: return true
             return reply.getBoolean(BATTERY_HEALTH_INFO, true)
+        }
+
+        /** 実行中のサービスのメモリ集計・スクロール修正トグルを保存し変更を通知する。 */
+        fun saveRunningServicesFix(context: Context, enabled: Boolean) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val changed = synchronized(runningServicesLock) {
+                if (prefs.contains(RUNNING_SERVICES_FIX) &&
+                    prefs.getBoolean(RUNNING_SERVICES_FIX, true) == enabled
+                ) false
+                else {
+                    prefs.edit().putBoolean(RUNNING_SERVICES_FIX, enabled).apply()
+                    true
+                }
+            }
+            if (changed) context.contentResolver.notifyChange(URI, null)
+        }
+
+        /** 設定アプリ側から実行中のサービス修正機能の有効状態を読み取る。 */
+        fun runningServicesFixEnabled(context: Context): Boolean {
+            val reply = runCatching {
+                context.contentResolver.call(URI, "read", null, null)
+            }.getOrNull() ?: return true
+            return reply.getBoolean(RUNNING_SERVICES_FIX, true)
         }
         private val OLD = Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/modes")
 

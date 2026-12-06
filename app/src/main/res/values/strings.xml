@@ -31,4 +31,7 @@
   <string name="open_battery_info">Open Battery information</string>
   <string name="battery_asoc_title">Maximum battery capacity</string>
   <string name="battery_full_capacity_title">Estimated full charge capacity</string>
+  <string name="running_services_fix_title">Running services memory &amp; scroll fix</string>
+  <string name="running_services_fix_summary">Reconcile System, Apps/Cached, and Free memory with /proc/meminfo and list totals, and allow scrolling all the way to the bottom.</string>
+  <string name="open_running_services">Open Running services</string>
 </resources>

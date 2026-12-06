@@ -68,6 +68,15 @@ internal object SettingsDexResolvers {
         val fragmentClass: String,
     )
 
+    /** 開発者向けオプション「実行中のサービス」修正フック対象解決結果。 */
+    data class RunningServicesBindings(
+        val runningServicesClass: String,
+        val runningProcessesViewClass: String,
+        val refreshUiMethod: String,
+        val baseActivityClass: String,
+        val disableExtendedAppBarMethod: String,
+    )
+
     private const val SOUND_SETTINGS_DEFAULT = "com.samsung.android.settings.asbase.audio.SoundSettings"
     private const val DASHBOARD_FRAGMENT_DEFAULT = "com.android.settings.dashboard.DashboardFragment"
     private const val SETTINGS_ACTIVITY_DEFAULT = "com.android.settings.SettingsActivity"
@@ -90,6 +99,11 @@ internal object SettingsDexResolvers {
     private const val BATTERY_HEALTH_CONTROLLER_DEFAULT =
         "$BATTERY_INFO_PACKAGE.BatteryHealthPreferenceController"
     private const val BATTERY_FRAGMENT_DEFAULT = "$BATTERY_INFO_PACKAGE.SecBatteryInfoFragment"
+    private const val RUNNING_SERVICES_DEFAULT = "com.android.settings.applications.RunningServices"
+    private const val RUNNING_PROCESSES_VIEW_DEFAULT =
+        "com.android.settings.applications.RunningProcessesView"
+    private const val SEC_SETTINGS_BASE_ACTIVITY_DEFAULT =
+        "com.samsung.android.settings.core.SecSettingsBaseActivity"
 
     /** 機能: sound_playback_settings */
     fun resolveSoundPlaybackSettings(context: Context): SoundPlaybackSettingsBindings? {
@@ -454,6 +468,65 @@ internal object SettingsDexResolvers {
             healthControllerClass = raw["healthController"] ?: BATTERY_HEALTH_CONTROLLER_DEFAULT,
             healthValuesMethod = raw["healthValuesMethod"] ?: "getBatteryRegulatoryValues",
             fragmentClass = raw["fragment"] ?: BATTERY_FRAGMENT_DEFAULT,
+        )
+    }
+
+    /** 機能: running_services_fix */
+    fun resolveRunningServices(context: Context): RunningServicesBindings? {
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "running_services_fix") { bridge ->
+            val processesView = bridge.findClass {
+                searchPackages("com.android.settings.applications")
+                matcher {
+                    superClass = "android.widget.FrameLayout"
+                    fields {
+                        add { type = "com.android.internal.util.MemInfoReader" }
+                        add { type = "android.widget.ListView" }
+                    }
+                    methods {
+                        add {
+                            name = "refreshUi"
+                            paramTypes("boolean")
+                            returnType = "void"
+                        }
+                    }
+                }
+            }.singleOrNull()?.name ?: RUNNING_PROCESSES_VIEW_DEFAULT
+
+            val runningServices = bridge.findClass {
+                searchPackages("com.android.settings.applications")
+                matcher {
+                    fields { add { type = processesView } }
+                    methods {
+                        add { name = "onCreateView" }
+                        add { name = "onResume" }
+                    }
+                }
+            }.singleOrNull()?.name ?: RUNNING_SERVICES_DEFAULT
+
+            val disableAppBar = bridge.findMethod {
+                searchPackages("com.samsung.android.settings.core")
+                matcher {
+                    name = "disableExtendedAppBar"
+                    paramTypes("boolean")
+                    returnType = "void"
+                }
+            }.singleOrNull()
+
+            mapOf(
+                "runningServices" to runningServices,
+                "processesView" to processesView,
+                "refreshUiMethod" to "refreshUi",
+                "baseActivity" to (disableAppBar?.declaredClassName ?: SEC_SETTINGS_BASE_ACTIVITY_DEFAULT),
+                "disableAppBarMethod" to (disableAppBar?.methodName ?: "disableExtendedAppBar"),
+            )
+        } ?: return null
+
+        return RunningServicesBindings(
+            runningServicesClass = raw["runningServices"] ?: RUNNING_SERVICES_DEFAULT,
+            runningProcessesViewClass = raw["processesView"] ?: RUNNING_PROCESSES_VIEW_DEFAULT,
+            refreshUiMethod = raw["refreshUiMethod"] ?: "refreshUi",
+            baseActivityClass = raw["baseActivity"] ?: SEC_SETTINGS_BASE_ACTIVITY_DEFAULT,
+            disableExtendedAppBarMethod = raw["disableAppBarMethod"] ?: "disableExtendedAppBar",
         )
     }
 

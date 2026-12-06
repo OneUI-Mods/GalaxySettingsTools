@@ -105,9 +105,11 @@ class HookEntry : XposedModule() {
         val editor = DeveloperAnimationHooks()
         val filter = StockAppsFilterHooks()
         val batteryHealth = BatteryHealthInfoHooks()
+        val runningServices = RunningServicesHooks()
         val extended = if (Build.VERSION.SDK_INT >= 37) ExtendedSettingsHooks() else null
         scope.onRetire(editor::close)
         scope.onRetire(batteryHealth::close)
+        scope.onRetire(runningServices::close)
         extended?.let {
             scope.onRetire(it.startup::close)
             scope.onRetire(it.sound::close)
@@ -122,6 +124,7 @@ class HookEntry : XposedModule() {
                 DexFeatureCache.withLazyBridge(app.applicationInfo.sourceDir) {
                     editor.install(app, loader)
                     batteryHealth.install(app, loader)
+                    runningServices.install(app, loader)
                     extended?.startup?.install(app, loader, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode)
                     extended?.sound?.install(app, loader)
                     filter.install(app, loader, optimizeStorage = extended != null)

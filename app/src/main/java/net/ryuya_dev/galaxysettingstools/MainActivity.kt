@@ -22,6 +22,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var setup: View
     private lateinit var animation: MaterialSwitch
     private lateinit var batteryHealth: MaterialSwitch
+    private lateinit var runningServices: MaterialSwitch
     private var renderedReady: Boolean? = null
 
     private val preferencesChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -30,6 +31,8 @@ class MainActivity : AppCompatActivity() {
             ConfigProvider.ANIMATION -> animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
             ConfigProvider.BATTERY_HEALTH_INFO ->
                 batteryHealth.isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
+            ConfigProvider.RUNNING_SERVICES_FIX ->
+                runningServices.isChecked = prefs.getBoolean(ConfigProvider.RUNNING_SERVICES_FIX, true)
         }
     }
 
@@ -57,8 +60,15 @@ class MainActivity : AppCompatActivity() {
             isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
             setOnCheckedChangeListener { _, on -> ConfigProvider.saveBatteryHealthInfo(this@MainActivity, on) }
         }
+        runningServices = requireViewById<MaterialSwitch>(R.id.running_services_fix).apply {
+            isChecked = prefs.getBoolean(ConfigProvider.RUNNING_SERVICES_FIX, true)
+            setOnCheckedChangeListener { _, on -> ConfigProvider.saveRunningServicesFix(this@MainActivity, on) }
+        }
         requireViewById<View>(R.id.open_battery_info).setOnClickListener {
             openBatteryInfo()
+        }
+        requireViewById<View>(R.id.open_running_services).setOnClickListener {
+            openRunningServices()
         }
         requireViewById<View>(R.id.open_developer_options).setOnClickListener {
             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
@@ -77,6 +87,7 @@ class MainActivity : AppCompatActivity() {
         prefs.registerOnSharedPreferenceChangeListener(preferencesChanged)
         animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
         batteryHealth.isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
+        runningServices.isChecked = prefs.getBoolean(ConfigProvider.RUNNING_SERVICES_FIX, true)
         updateStatus()
     }
 
@@ -106,5 +117,12 @@ class MainActivity : AppCompatActivity() {
         val direct = Intent().setClassName("com.android.settings", "com.android.settings.Settings\$BatteryInfoActivity")
         runCatching { startActivity(direct) }
             .onFailure { startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) }
+    }
+
+    /** 開発者向けオプションの実行中のサービス画面を直接開く（非対応時は開発者向けオプションへフォールバック）。 */
+    private fun openRunningServices() {
+        val direct = Intent().setClassName("com.android.settings", "com.android.settings.Settings\$RunningServicesActivity")
+        runCatching { startActivity(direct) }
+            .onFailure { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
     }
 }

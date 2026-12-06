@@ -30,4 +30,7 @@
   <string name="open_battery_info">バッテリー情報を開く</string>
   <string name="battery_asoc_title">バッテリー最大容量</string>
   <string name="battery_full_capacity_title">推定フル充電容量</string>
+  <string name="running_services_fix_title">実行中のサービスのメモリ集計・スクロール修正</string>
+  <string name="running_services_fix_summary">システム・アプリ／キャッシュ・空き容量を /proc/meminfo と一覧合計に整合させ、一覧を最下部までスクロールできるようにします。</string>
+  <string name="open_running_services">実行中のサービスを開く</string>
 </resources>

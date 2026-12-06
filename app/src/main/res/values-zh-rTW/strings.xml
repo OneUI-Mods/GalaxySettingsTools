@@ -25,4 +25,12 @@
   <string name="status_waiting">等待套用至設定</string>
     <string name="stock_size_partial">正在計算部分應用程式的儲存空間…</string>
   <string name="module_note_settings_only">請在 Vector 中為設定啟用此模組。</string>
+  <string name="battery_health_info_title">電池詳細資訊</string>
+  <string name="battery_health_info_summary">在關於手機 › 電池資訊中顯示電池健康度(%)、最大容量、循環次數、製造日期、首次使用日期與估算滿充電容量。</string>
+  <string name="open_battery_info">開啟電池資訊</string>
+  <string name="battery_asoc_title">電池最大容量</string>
+  <string name="battery_full_capacity_title">估算滿充電容量</string>
+  <string name="running_services_fix_title">執行中的服務記憶體與捲動修正</string>
+  <string name="running_services_fix_summary">依據 /proc/meminfo 與清單合計統一系統、應用程式/快取與可用記憶體，並修正無法捲動至清單底部的問題。</string>
+  <string name="open_running_services">開啟執行中的服務</string>
 </resources>

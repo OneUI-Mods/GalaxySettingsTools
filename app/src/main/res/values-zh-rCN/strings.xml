@@ -25,4 +25,12 @@
   <string name="status_waiting">等待应用到设置</string>
     <string name="stock_size_partial">正在计算部分应用的存储空间…</string>
   <string name="module_note_settings_only">请在 Vector 中为设置启用此模块。</string>
+  <string name="battery_health_info_title">电池详细信息</string>
+  <string name="battery_health_info_summary">在关于手机 › 电池信息中显示电池健康度(%)、最大容量、循环次数、生产日期、首次使用日期与估算满充容量。</string>
+  <string name="open_battery_info">打开电池信息</string>
+  <string name="battery_asoc_title">电池最大容量</string>
+  <string name="battery_full_capacity_title">估算满充容量</string>
+  <string name="running_services_fix_title">正在运行的服务内存与滚动修复</string>
+  <string name="running_services_fix_summary">按 /proc/meminfo 与列表合计统一系统、应用/缓存和可用内存，并修复无法滚动到列表底部的问题。</string>
+  <string name="open_running_services">打开正在运行的服务</string>
 </resources>
