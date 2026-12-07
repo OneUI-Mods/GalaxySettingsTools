@@ -19,6 +19,15 @@
     <string name="app_playback_unknown">알 수 없음</string>
     <string name="app_playback_loading">불러오는 중…</string>
     <string name="app_playback_failed">앱 오디오 재생 설정을 읽거나 변경하지 못했습니다.</string>
+    <string name="app_playback_enable_all">모든 앱 활성화</string>
+    <string name="app_playback_enabling_all">모든 앱을 활성화하는 중…</string>
+    <string name="app_playback_muted_count">음소거됨: %1$d개</string>
+    <string name="app_playback_all_enabled">모든 앱에서 오디오 재생이 허용됨</string>
+    <string name="app_playback_all_already_enabled">이미 모든 앱이 활성화되어 있습니다.</string>
+    <string name="app_playback_enable_all_confirm">목록의 음소거된 앱 %1$d개 모두의 오디오 재생을 허용할까요?</string>
+    <string name="app_playback_enable_all_action">모두 활성화</string>
+    <string name="app_playback_enable_all_done">앱 %1$d개의 오디오 재생을 활성화했습니다.</string>
+    <string name="app_playback_enable_all_partial">앱 %1$d개를 활성화했습니다(%2$d개 실패).</string>
   <string name="open_sound">소리 및 진동 열기</string>
   <string name="module_note">Vector에서 설정 앱에 이 모듈을 활성화하세요. 탐색 모드를 더 빠르게 전환하려면 System UI에도 활성화하세요.</string>
   <string name="status_ready">설정 앱에 적용됨</string>

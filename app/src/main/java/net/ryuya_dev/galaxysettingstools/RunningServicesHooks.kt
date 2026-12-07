@@ -2,9 +2,12 @@ package net.ryuya_dev.galaxysettingstools
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.database.ContentObserver
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.BidiFormatter
 import android.text.format.Formatter
 import android.util.Log
@@ -52,8 +55,9 @@ internal class RunningServicesHooks {
         registerObserver(hostApp)
 
         val dex = SettingsDexResolvers.resolveRunningServices(hostApp)
+        val runningServicesClassName = dex?.runningServicesClass ?: DEFAULT_RUNNING_SERVICES_CLASS
         val fragmentClass = runCatching {
-            loader.loadClass(dex?.runningServicesClass ?: DEFAULT_RUNNING_SERVICES_CLASS)
+            loader.loadClass(runningServicesClassName)
         }.getOrNull()
         val processesViewClass = runCatching {
             loader.loadClass(dex?.runningProcessesViewClass ?: DEFAULT_RUNNING_PROCESSES_VIEW_CLASS)
@@ -63,6 +67,8 @@ internal class RunningServicesHooks {
         }.getOrNull()
         val disableAppBarMethodName = dex?.disableExtendedAppBarMethod ?: "disableExtendedAppBar"
         val refreshUiMethodName = dex?.refreshUiMethod ?: "refreshUi"
+
+        hookDirectLaunchRedirect(loader, runningServicesClassName)
 
         if (fragmentClass != null) {
             hookFragmentScroll(fragmentClass, baseActivityClass, disableAppBarMethodName)
@@ -77,6 +83,58 @@ internal class RunningServicesHooks {
         }
 
         HookEntry.log("RUNNING_SERVICES_HOOK_READY hooks=${hooks.size} enabled=$enabled")
+    }
+
+    /**
+     * GalaxySettingsTools の「実行中のサービスを開く」ボタンから起動された開発者向けオプションを
+     * 非公開 SubSettings 上の RunningServices フラグメントへ直接転送する。
+     * （One UI の Settings$RunningServicesActivity は通常アプリ一覧 ManageApplications に紐づくため）
+     */
+    private fun hookDirectLaunchRedirect(loader: ClassLoader, runningServicesClassName: String) {
+        val settingsActivityClass = runCatching { loader.loadClass(SETTINGS_ACTIVITY_CLASS) }.getOrNull() ?: return
+        val createUiFromIntent = findMethodInHierarchy(
+            settingsActivityClass,
+            "createUiFromIntent",
+            Intent::class.java,
+            Bundle::class.java,
+        ) ?: return
+        val getInitialCallingPackage = findMethodInHierarchy(settingsActivityClass, "getInitialCallingPackage")
+
+        hooks += ModernHook.aroundMethod(createUiFromIntent, ModernHook.Around { chain ->
+            val activity = chain.thisObject as? Activity
+            val intent = chain.args.getOrNull(0) as? Intent
+            val savedState = chain.args.getOrNull(1)
+            if (activity != null && intent != null) {
+                val caller = getInitialCallingPackage?.let {
+                    runCatching { it.invoke(activity) as? String }.getOrNull()
+                }
+                val devEnabled = runCatching {
+                    Settings.Global.getInt(
+                        activity.contentResolver,
+                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                        0,
+                    ) != 0
+                }.getOrDefault(false)
+                if (shouldRedirectToRunningServices(
+                        hasExtra = intent.getBooleanExtra(EXTRA_OPEN_RUNNING_SERVICES, false),
+                        hasSavedState = savedState != null,
+                        callerPackage = caller,
+                        developerOptionsEnabled = devEnabled,
+                    )
+                ) {
+                    val subIntent = Intent()
+                        .setClassName(activity.packageName, NativeAppPlaybackList.SUB_SETTINGS)
+                        .putExtra(NativeAppPlaybackList.SHOW_FRAGMENT, runningServicesClassName)
+                        .putExtra(":settings:show_fragment_as_subsetting", true)
+                    if (runCatching { activity.startActivity(subIntent) }.isSuccess) {
+                        activity.finish()
+                        return@Around null
+                    }
+                }
+            }
+            chain.proceed()
+        })
+        ModernHook.deoptimize(createUiFromIntent)
     }
 
     private fun hookFragmentScroll(
@@ -532,17 +590,30 @@ internal class RunningServicesHooks {
         app = null
     }
 
-    private companion object {
-        const val TAG = "GalaxySettingsTools"
-        const val EXTRA_BOTTOM_DP = 24f
-        const val TAG_SCROLL_WIRED = 0x5A170001
-        const val TAG_BASE_HEADER_TITLE = 0x5A170002
-        const val DEFAULT_RUNNING_SERVICES_CLASS =
+    internal companion object {
+        const val EXTRA_OPEN_RUNNING_SERVICES = "oneui_mods_open_running_services"
+        private const val TAG = "GalaxySettingsTools"
+        private const val EXTRA_BOTTOM_DP = 24f
+        private const val TAG_SCROLL_WIRED = 0x5A170001
+        private const val TAG_BASE_HEADER_TITLE = 0x5A170002
+        private const val SETTINGS_ACTIVITY_CLASS = "com.android.settings.SettingsActivity"
+        private const val DEFAULT_RUNNING_SERVICES_CLASS =
             "com.android.settings.applications.RunningServices"
-        const val DEFAULT_RUNNING_PROCESSES_VIEW_CLASS =
+        private const val DEFAULT_RUNNING_PROCESSES_VIEW_CLASS =
             "com.android.settings.applications.RunningProcessesView"
-        const val DEFAULT_BASE_ACTIVITY_CLASS =
+        private const val DEFAULT_BASE_ACTIVITY_CLASS =
             "com.samsung.android.settings.core.SecSettingsBaseActivity"
+
+        /** 自アプリからの初回遷移かつ開発者向けオプション有効時のみ RunningServices へ直接転送する。 */
+        internal fun shouldRedirectToRunningServices(
+            hasExtra: Boolean,
+            hasSavedState: Boolean,
+            callerPackage: String?,
+            developerOptionsEnabled: Boolean,
+        ): Boolean = hasExtra &&
+            !hasSavedState &&
+            developerOptionsEnabled &&
+            callerPackage == BuildConfig.APPLICATION_ID
 
         fun findMethodInHierarchy(
             start: Class<*>,

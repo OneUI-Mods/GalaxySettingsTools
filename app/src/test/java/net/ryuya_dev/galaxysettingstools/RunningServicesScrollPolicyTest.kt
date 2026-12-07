@@ -90,4 +90,48 @@ class RunningServicesScrollPolicyTest {
         assertTrue(decision.needsPaddingFix)
         assertEquals(672, decision.desiredPaddingBottom)
     }
+
+    @Test
+    fun redirectsDirectRunningServicesLaunchOnlyForSelfCallerWithDevEnabled() {
+        assertTrue(
+            RunningServicesHooks.shouldRedirectToRunningServices(
+                hasExtra = true,
+                hasSavedState = false,
+                callerPackage = BuildConfig.APPLICATION_ID,
+                developerOptionsEnabled = true,
+            ),
+        )
+        assertFalse(
+            RunningServicesHooks.shouldRedirectToRunningServices(
+                hasExtra = false,
+                hasSavedState = false,
+                callerPackage = BuildConfig.APPLICATION_ID,
+                developerOptionsEnabled = true,
+            ),
+        )
+        assertFalse(
+            RunningServicesHooks.shouldRedirectToRunningServices(
+                hasExtra = true,
+                hasSavedState = true,
+                callerPackage = BuildConfig.APPLICATION_ID,
+                developerOptionsEnabled = true,
+            ),
+        )
+        assertFalse(
+            RunningServicesHooks.shouldRedirectToRunningServices(
+                hasExtra = true,
+                hasSavedState = false,
+                callerPackage = "com.example.other",
+                developerOptionsEnabled = true,
+            ),
+        )
+        assertFalse(
+            RunningServicesHooks.shouldRedirectToRunningServices(
+                hasExtra = true,
+                hasSavedState = false,
+                callerPackage = BuildConfig.APPLICATION_ID,
+                developerOptionsEnabled = false,
+            ),
+        )
+    }
 }

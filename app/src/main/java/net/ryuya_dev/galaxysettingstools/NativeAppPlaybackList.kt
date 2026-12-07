@@ -1,6 +1,7 @@
 package net.ryuya_dev.galaxysettingstools
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Application
 import io.github.libxposed.api.XposedInterface
 import android.app.Dialog
@@ -9,12 +10,16 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CompoundButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
@@ -28,6 +33,7 @@ internal class NativeAppPlaybackList(
     private val strings = app.createPackageContext(BuildConfig.APPLICATION_ID, 0)
     private val modes = AppPlaybackModes(AppPlaybackOps(app))
     private val adapters = WeakHashMap<Any, Unit>()
+    private val headerRows = WeakHashMap<View, Any>()
     private val hooks = mutableListOf<ModernHook.Handle>()
     private var lifecycle: Application.ActivityLifecycleCallbacks? = null
     private val preferences = app.getSharedPreferences(
@@ -35,6 +41,7 @@ internal class NativeAppPlaybackList(
     )
     private var resumeAdapter: ((Any) -> Unit)? = null
     private var isDialogShowing: ((Any) -> Boolean)? = null
+    private var confirmDialog: WeakReference<Dialog>? = null
 
     fun install(loader: ClassLoader) {
         val dex = SettingsDexResolvers.resolveSoundPlaybackList(app)
@@ -64,19 +71,135 @@ internal class NativeAppPlaybackList(
         val sourceAdapter = filterConfirm.field("this\$0")
         val sortDialog = adapter.field("mSortByDialog")
         val itemView = viewHolder.field("itemView")
+        // mItemViewType は ApplicationViewHolder ではなく基底の RecyclerView.ViewHolder に宣言されている。
+        val itemViewTypeField = runCatching { viewHolder.field("mItemViewType") }.getOrNull()
+        val getItemViewType = runCatching { viewHolder.getMethod("getItemViewType") }.getOrNull()
+        check(itemViewTypeField != null || getItemViewType != null)
         val switch = holder.field("mSwitch")
         val label = entry.field("labelDescription")
         val info = entry.field("info")
+        val entriesField = adapter.field("mEntries")
+        val originalEntriesField = runCatching { adapter.field("mOriginalEntries") }.getOrNull()
         val notifyData = adapter.getMethod("notifyDataSetChanged")
         val ids = listOf(
             "search_app_list_menu", "filter_menu", "order_size", "group_filter", "app_list_type", "app_bar",
-            "switch_widget", "default_app_settings_layout",
+            "switch_widget", "default_app_settings_layout", "default_app_settings", "default_app_settings_title",
         ).associateWith { name -> app.resources.getIdentifier(name, "id", app.packageName).also { check(it != 0) } }
         val searchId = ids.getValue("search_app_list_menu")
         val filterId = ids.getValue("filter_menu")
+        val defaultLayoutId = ids.getValue("default_app_settings_layout")
+        val defaultCardId = ids.getValue("default_app_settings")
+        val defaultTitleId = ids.getValue("default_app_settings_title")
         fun marked(value: Any?) = value != null && matches(activity.invoke(value) as? Activity)
         fun markedAdapter(value: Any?) = value != null && adapters.containsKey(value)
         val applyingFilterMenu = ThreadLocal<Boolean>()
+
+        fun collectApps(adapterObj: Any): List<ApplicationInfo> {
+            val raw = (originalEntriesField?.get(adapterObj) as? List<*>)
+                ?.takeIf { it.isNotEmpty() }
+                ?: (entriesField.get(adapterObj) as? List<*>)
+                ?: return emptyList()
+            val result = ArrayList<ApplicationInfo>(raw.size)
+            for (item in raw) {
+                if (item == null) continue
+                val ai = info.get(item) as? ApplicationInfo ?: continue
+                result.add(ai)
+            }
+            return result
+        }
+
+        fun ensureSummaryView(titleView: TextView): TextView? {
+            val container = titleView.parent as? LinearLayout ?: return null
+            val existing = container.findViewWithTag<TextView>(SUMMARY_TAG)
+            if (existing != null) return existing
+            val summary = TextView(titleView.context).apply {
+                tag = SUMMARY_TAG
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                val typed = TypedValue()
+                if (context.theme.resolveAttribute(android.R.attr.textColorSecondary, typed, true)) {
+                    if (typed.resourceId != 0) setTextColor(context.getColorStateList(typed.resourceId))
+                    else setTextColor(typed.data)
+                }
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = TypedValue.applyDimension(
+                        TypedValue.COMPLEX_UNIT_DIP, 2f, resources.displayMetrics,
+                    ).toInt()
+                }
+                layoutParams = lp
+            }
+            container.addView(summary)
+            return summary
+        }
+
+        fun renderEnableAllHeader(rowView: View, adapterObj: Any) {
+            val container = rowView.findViewById<View>(defaultLayoutId) ?: return
+            val card = rowView.findViewById<View>(defaultCardId) ?: return
+            val titleView = rowView.findViewById<TextView>(defaultTitleId) ?: return
+            val allApps = collectApps(adapterObj)
+            container.visibility = if (allApps.isEmpty()) View.GONE else View.VISIBLE
+            titleView.text = strings.getText(R.string.app_playback_enable_all)
+            val summaryView = ensureSummaryView(titleView)
+            val mutedCount = modes.countMuted(allApps)
+            val busy = modes.isBulkWriting()
+            summaryView?.text = when {
+                busy -> strings.getText(R.string.app_playback_enabling_all)
+                mutedCount > 0 -> strings.getString(R.string.app_playback_muted_count, mutedCount)
+                else -> strings.getText(R.string.app_playback_all_enabled)
+            }
+            card.isEnabled = !busy
+            card.alpha = if (busy) 0.5f else 1.0f
+            card.setOnClickListener {
+                if (modes.isBulkWriting()) return@setOnClickListener
+                val hostActivity = parent.get(adapterObj)?.let { activity.invoke(it) as? Activity } ?: return@setOnClickListener
+                if (hostActivity.isFinishing || hostActivity.isDestroyed) return@setOnClickListener
+                val currentApps = collectApps(adapterObj)
+                if (currentApps.isEmpty()) return@setOnClickListener
+                val muted = modes.countMuted(currentApps)
+                if (muted == 0) {
+                    Toast.makeText(hostActivity, strings.getText(R.string.app_playback_all_already_enabled), Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                runCatching {
+                    // SecSettings 側の AppCompat AlertDialog.Builder は R8 で CharSequence 版メソッドが削除されうるため、
+                    // フレームワーク標準の AlertDialog.Builder を hostActivity の One UI テーマで表示する。
+                    val shown = AlertDialog.Builder(hostActivity)
+                        .setTitle(strings.getText(R.string.app_playback_enable_all))
+                        .setMessage(strings.getString(R.string.app_playback_enable_all_confirm, muted))
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(strings.getText(R.string.app_playback_enable_all_action)) { _, _ ->
+                            modes.enableAll(currentApps) { result ->
+                                if (hostActivity.isFinishing || hostActivity.isDestroyed) return@enableAll
+                                val toastText = when {
+                                    result.failedCount > 0 -> strings.getString(
+                                        R.string.app_playback_enable_all_partial,
+                                        result.enabledCount,
+                                        result.failedCount,
+                                    )
+                                    result.enabledCount > 0 -> strings.getString(
+                                        R.string.app_playback_enable_all_done,
+                                        result.enabledCount,
+                                    )
+                                    else -> strings.getText(R.string.app_playback_all_already_enabled)
+                                }
+                                Toast.makeText(hostActivity, toastText, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .show()
+                    confirmDialog = WeakReference(shown)
+                }.onFailure {
+                    HookEntry.log("APP_PLAYBACK_BULK_DIALOG ${it.javaClass.simpleName}: ${it.message}")
+                }
+            }
+        }
+
+        modes.onStateChanged = {
+            headerRows.forEach { (rowView, adapterObj) ->
+                if (rowView.isAttachedToWindow) renderEnableAllHeader(rowView, adapterObj)
+            }
+        }
 
         fun skipStorageSizes(value: Any) {
             if (storage.setRequested(value, false) == true) HookEntry.log("APP_PLAYBACK_STORAGE_SCAN_SKIPPED")
@@ -94,6 +217,8 @@ internal class NativeAppPlaybackList(
         val expandBar = loader.loadClass("com.google.android.material.appbar.AppBarLayout")
             .method("setExpanded", bool, bool, bool)
         val createHolder = adapter.method("onCreateViewHolder", ViewGroup::class.java, Int::class.javaPrimitiveType!!)
+        val bindHolder = adapter.method("onBindViewHolder", viewHolder, Int::class.javaPrimitiveType!!)
+        val rebuildComplete = adapter.method("onRebuildComplete", java.util.ArrayList::class.java)
         val bindSwitch = adapter.method("updateSwitch", holder, entry)
         val setPrefVisible = adapter.method("setUnvisiblePrefs", Boolean::class.javaPrimitiveType!!)
         val updateMenu = screen.method(dex?.updateOptionsMenuMethod ?: "updateOptionsMenu\$1")
@@ -146,18 +271,46 @@ internal class NativeAppPlaybackList(
             // This screen exposes name and date sorting, without the storage-size sort.
             skipStorageSizes(hostAdapter)
             adapters[hostAdapter] = Unit
+            val existingApps = collectApps(hostAdapter)
+            if (existingApps.isNotEmpty()) modes.preload(existingApps)
         }
         around(setPrefVisible) { chain ->
             if (markedAdapter(chain.thisObject)) chain.proceed(arrayOf(false)) else chain.proceed()
         }
+        after(rebuildComplete) { call ->
+            val targetAdapter = call.thisObject ?: return@after
+            if (!markedAdapter(targetAdapter)) return@after
+            val allApps = collectApps(targetAdapter)
+            if (allApps.isNotEmpty()) modes.preload(allApps)
+            headerRows.forEach { (rowView, adapterObj) ->
+                if (adapterObj === targetAdapter && rowView.isAttachedToWindow) {
+                    renderEnableAllHeader(rowView, targetAdapter)
+                }
+            }
+        }
         after(createHolder) { call ->
             val type = call.args[1] as Int
-            if (!markedAdapter(call.thisObject)) return@after
+            val targetAdapter = call.thisObject ?: return@after
+            if (!markedAdapter(targetAdapter)) return@after
             val row = call.getResult()?.let { itemView.get(it) as? View } ?: return@after
             when (type) {
-                4 -> row.findViewById<View>(ids.getValue("default_app_settings_layout"))?.visibility = View.GONE
+                4 -> {
+                    headerRows[row] = targetAdapter
+                    renderEnableAllHeader(row, targetAdapter)
+                }
                 5, 9 -> Unit
                 else -> row.setTag(ids.getValue("app_list_type"), "switch")
+            }
+        }
+        after(bindHolder) { call ->
+            val targetAdapter = call.thisObject ?: return@after
+            if (!markedAdapter(targetAdapter)) return@after
+            val vh = call.args[0] ?: return@after
+            val viewType = itemViewTypeField?.getInt(vh) ?: (getItemViewType?.invoke(vh) as? Int)
+            if (holder.isInstance(vh) && viewType == 4) {
+                val row = itemView.get(vh) as? View ?: return@after
+                headerRows[row] = targetAdapter
+                renderEnableAllHeader(row, targetAdapter)
             }
         }
         after(bindSwitch) { call ->
@@ -221,26 +374,35 @@ internal class NativeAppPlaybackList(
                 .putString("sort", SORTS.entries.firstOrNull { it.value == selectedSort }?.key ?: "NAME")
                 .putBoolean("system", showSystem.getBoolean(owner)).apply()
         }
-        listOf(getTitle, getFragments, tabsView, create, createView, createHolder, bindSwitch, setPrefVisible,
-            rowClick, updateMenu, menuClick, dialogView, confirm).forEach(ModernHook::deoptimize)
+        listOf(getTitle, getFragments, tabsView, create, createView, createHolder, bindHolder, rebuildComplete,
+            bindSwitch, setPrefVisible, rowClick, updateMenu, menuClick, dialogView, confirm).forEach(ModernHook::deoptimize)
         // These callers can inline the small view/title methods on the stock firmware.
         listOf(
-            adapter.method("onBindViewHolder", viewHolder, Int::class.javaPrimitiveType!!),
             screen.method("onPrepareOptionsMenu", Menu::class.java),
         ).forEach(ModernHook::deoptimize)
 
-        isDialogShowing = { value -> (sortDialog.get(value) as? Dialog)?.isShowing == true }
+        isDialogShowing = { value ->
+            (sortDialog.get(value) as? Dialog)?.isShowing == true ||
+                confirmDialog?.get()?.isShowing == true
+        }
         resumeAdapter = { value ->
             if (adapter.isInstance(value) && marked(parent.get(value))) {
                 skipStorageSizes(value)
                 adapters[value] = Unit
+                val allApps = collectApps(value)
+                if (allApps.isNotEmpty()) modes.preload(allApps)
                 notifyData.invoke(value)
             }
         }
         val lifecycle = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) = Unit
-            override fun onActivityResumed(activity: Activity) { if (matches(activity)) modes.refresh() }
+            override fun onActivityResumed(activity: Activity) {
+                if (matches(activity)) {
+                    val allApps = adapters.keys.flatMap(::collectApps)
+                    modes.refresh(allApps)
+                }
+            }
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivityStopped(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
@@ -265,7 +427,9 @@ internal class NativeAppPlaybackList(
         lifecycle?.let(app::unregisterActivityLifecycleCallbacks)
         lifecycle = null
         modes.close()
+        headerRows.clear()
         adapters.clear()
+        confirmDialog = null
         resumeAdapter = null
         isDialogShowing = null
     }
@@ -300,5 +464,6 @@ internal class NativeAppPlaybackList(
 
         private val FILTERS = mapOf("ALL" to 4, "ENABLED" to 5, "DISABLED" to 7, "INSTALLED" to 31)
         private val SORTS = mapOf("NAME" to 0, "LAST_USED" to 2, "LAST_UPDATED" to 3)
+        private const val SUMMARY_TAG = "oneui_mods_enable_all_summary"
     }
 }

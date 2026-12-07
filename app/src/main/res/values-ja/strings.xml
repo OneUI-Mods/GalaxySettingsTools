@@ -19,6 +19,15 @@
     <string name="app_playback_unknown">不明</string>
     <string name="app_playback_loading">読み込み中…</string>
     <string name="app_playback_failed">音声再生の設定を読み込み、または変更できませんでした。</string>
+    <string name="app_playback_enable_all">すべてのアプリを有効化</string>
+    <string name="app_playback_enabling_all">すべてのアプリを有効化中…</string>
+    <string name="app_playback_muted_count">ミュート中: %1$d件</string>
+    <string name="app_playback_all_enabled">すべてのアプリで有効</string>
+    <string name="app_playback_all_already_enabled">すでにすべてのアプリが有効です。</string>
+    <string name="app_playback_enable_all_confirm">一覧のミュート中のアプリ（%1$d件）すべてで音声再生を有効にしますか？</string>
+    <string name="app_playback_enable_all_action">有効化</string>
+    <string name="app_playback_enable_all_done">%1$d件のアプリを有効化しました。</string>
+    <string name="app_playback_enable_all_partial">%1$d件を有効化しました（%2$d件は変更できませんでした）。</string>
   <string name="open_sound">サウンドとバイブを開く</string>
   <string name="module_note">Vectorでこのモジュールを「設定」に有効にしてください。ナビゲーションの切り替えを高速化するには「System UI」も有効にしてください。</string>
   <string name="status_ready">設定アプリに適用済み</string>

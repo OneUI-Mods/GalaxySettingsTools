@@ -19,6 +19,15 @@
     <string name="app_playback_unknown">未知</string>
     <string name="app_playback_loading">載入中…</string>
     <string name="app_playback_failed">無法讀取或變更應用程式的音訊播放設定。</string>
+    <string name="app_playback_enable_all">啟用全部應用程式</string>
+    <string name="app_playback_enabling_all">正在啟用全部應用程式…</string>
+    <string name="app_playback_muted_count">已靜音：%1$d 個</string>
+    <string name="app_playback_all_enabled">已對全部應用程式允許音訊播放</string>
+    <string name="app_playback_all_already_enabled">全部應用程式皆已啟用。</string>
+    <string name="app_playback_enable_all_confirm">要允許此清單中全部 %1$d 個已靜音應用程式播放音訊嗎？</string>
+    <string name="app_playback_enable_all_action">全部啟用</string>
+    <string name="app_playback_enable_all_done">已為 %1$d 個應用程式啟用音訊播放。</string>
+    <string name="app_playback_enable_all_partial">已啟用 %1$d 個應用程式（%2$d 個失敗）。</string>
   <string name="open_sound">開啟音效與震動</string>
   <string name="module_note">請在 Vector 中為設定啟用此模組。為系統介面啟用此模組可加快導覽模式切換。</string>
   <string name="status_ready">已套用至設定</string>

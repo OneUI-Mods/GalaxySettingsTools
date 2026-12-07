@@ -19,6 +19,15 @@
     <string name="app_playback_unknown">Unknown</string>
     <string name="app_playback_loading">Loading…</string>
     <string name="app_playback_failed">Could not update or read app audio playback.</string>
+    <string name="app_playback_enable_all">Enable all apps</string>
+    <string name="app_playback_enabling_all">Enabling all apps…</string>
+    <string name="app_playback_muted_count">Muted: %1$d</string>
+    <string name="app_playback_all_enabled">Audio playback enabled for all apps</string>
+    <string name="app_playback_all_already_enabled">All apps are already enabled.</string>
+    <string name="app_playback_enable_all_confirm">Allow audio playback for all %1$d muted apps in this list?</string>
+    <string name="app_playback_enable_all_action">Enable all</string>
+    <string name="app_playback_enable_all_done">Enabled audio playback for %1$d apps.</string>
+    <string name="app_playback_enable_all_partial">Enabled %1$d apps (%2$d failed).</string>
   <string name="app_name" translatable="false">Galaxy Settings Tools</string>
   <string name="open_sound">Open Sound and vibration</string>
   <string name="module_note">In Vector, enable this module for Settings. Also enable System UI for faster navigation mode switching.</string>

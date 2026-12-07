@@ -182,10 +182,17 @@ class MainActivity : AppCompatActivity() {
             .onFailure { startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) }
     }
 
-    /** 開発者向けオプションの実行中のサービス画面を直接開く（非対応時は開発者向けオプションへフォールバック）。 */
+    /**
+     * 開発者向けオプションの実行中のサービス画面を直接開く。
+     * One UI では Settings$RunningServicesActivity が通常アプリ一覧に紐づくため、
+     * モジュール有効時は設定側フックで SubSettings(RunningServices) へ直接転送し、
+     * モジュール無効時は開発者向けオプションの「実行中のサービス」項目を強調表示する。
+     */
     private fun openRunningServices() {
-        val direct = Intent().setClassName("com.android.settings", "com.android.settings.Settings\$RunningServicesActivity")
-        runCatching { startActivity(direct) }
+        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            .putExtra(":settings:fragment_args_key", "running_apps")
+            .putExtra(RunningServicesHooks.EXTRA_OPEN_RUNNING_SERVICES, true)
+        runCatching { startActivity(intent) }
             .onFailure { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
     }
 }
