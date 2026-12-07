@@ -1,6 +1,8 @@
 package net.ryuya_dev.galaxysettingstools
 
 import android.app.Application
+import android.database.ContentObserver
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -20,6 +22,8 @@ class HookEntry : XposedModule() {
     private var startHook: ModernHook.Handle? = null
     private var host: Application? = null
     private var blockedLoader: ClassLoader? = null
+    private var blockedResetEpoch: Long = 0L
+    private var guardResetObserver: ContentObserver? = null
     private var runtime: Runtime? = null
     private var auxiliary: AuxiliaryRuntime? = null
 
@@ -53,12 +57,12 @@ class HookEntry : XposedModule() {
                 host = app
                 HostStartupGate.whenUnlocked(app) {
                     runCatching {
-                        val guard = CrashGuard.enter(app)
+                        val resetEpoch = ConfigProvider.guardResetEpoch(app)
+                        val guard = CrashGuard.enter(app, resetEpoch)
                         if (guard.blocked()) {
-                            blockedLoader = loader
-                            log("HOST_CRASH_GUARD process=$process")
+                            enterBlockedState(app, loader, process, resetEpoch)
                         } else {
-                            blockedLoader = null
+                            clearBlockedState(app)
                             installHost(app, loader, guard, emptyArray<Any>(), HEALTH_DELAY_MS)
                         }
                     }.onFailure { log("HOST_START process=$process ${it.javaClass.simpleName}: ${it.message}") }
@@ -180,7 +184,7 @@ class HookEntry : XposedModule() {
         }
         runtime = null
         auxiliary = null
-        blockedLoader = null
+        clearBlockedState(app)
         host = null
         main.removeCallbacksAndMessages(null)
         true
@@ -196,13 +200,14 @@ class HookEntry : XposedModule() {
         val healthAt = previous[3] as Long
         check(MainThreadReload.run(main) {
             if (healthAt < 0L) {
-                // 旧バージョンで CrashGuard にブロックされていた場合、更新後のバージョンで再判定する。
+                // 旧バージョンで CrashGuard にブロックされていた場合、更新後のバージョンまたは解除エポックで再判定する。
                 host = app
-                val guard = CrashGuard.enter(app)
+                val resetEpoch = ConfigProvider.guardResetEpoch(app)
+                val guard = CrashGuard.enter(app, resetEpoch)
                 if (guard.blocked()) {
-                    blockedLoader = loader
-                    log("HOST_CRASH_GUARD process=${param.processName}")
+                    enterBlockedState(app, loader, param.processName, resetEpoch)
                 } else {
+                    clearBlockedState(app)
                     installHost(app, loader, guard, emptyArray<Any>(), HEALTH_DELAY_MS)
                 }
             } else {
@@ -213,6 +218,65 @@ class HookEntry : XposedModule() {
             log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
             true
         })
+    }
+
+    /**
+     * クラッシュ保護でブロックされた状態へ移行し、GUI からの解除操作を監視して
+     * ホスト再起動なしで即座に再接続できるようにする。
+     */
+    private fun enterBlockedState(app: Application, loader: ClassLoader, process: String, resetEpoch: Long) {
+        blockedLoader = loader
+        blockedResetEpoch = resetEpoch
+        log("HOST_CRASH_GUARD process=$process")
+        main.post {
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                ConfigProvider.reportGuardBlocked(app, process)
+            }, "SettingsToolsGuardReport").start()
+        }
+        if (guardResetObserver != null) return
+        val observer = object : ContentObserver(main) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                val currentHost = host ?: return
+                val currentLoader = blockedLoader ?: return
+                if (runtime != null || auxiliary != null) {
+                    clearBlockedState(currentHost)
+                    return
+                }
+                Thread({
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    val latestEpoch = ConfigProvider.guardResetEpoch(currentHost)
+                    if (!StartupPolicy.shouldResetBlockForEpoch(blockedResetEpoch, latestEpoch)) return@Thread
+                    main.post {
+                        if (host !== currentHost || blockedLoader !== currentLoader ||
+                            runtime != null || auxiliary != null) return@post
+                        runCatching {
+                            val guard = CrashGuard.enter(currentHost, latestEpoch)
+                            if (!guard.blocked()) {
+                                clearBlockedState(currentHost)
+                                installHost(currentHost, currentLoader, guard, emptyArray<Any>(), HEALTH_DELAY_MS)
+                            }
+                        }.onFailure {
+                            log("GUARD_LIVE_RESET_ERROR process=$process ${it.javaClass.simpleName}: ${it.message}")
+                        }
+                    }
+                }, "SettingsToolsGuardReset").start()
+            }
+        }
+        guardResetObserver = observer
+        runCatching {
+            app.contentResolver.registerContentObserver(ConfigProvider.URI, false, observer)
+        }.onFailure {
+            guardResetObserver = null
+        }
+    }
+
+    private fun clearBlockedState(app: Application) {
+        blockedLoader = null
+        blockedResetEpoch = 0L
+        val observer = guardResetObserver ?: return
+        guardResetObserver = null
+        runCatching { app.contentResolver.unregisterContentObserver(observer) }
     }
 
     private data class Runtime(

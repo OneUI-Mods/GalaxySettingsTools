@@ -33,4 +33,13 @@
   <string name="running_services_fix_title">正在运行的服务内存与滚动修复</string>
   <string name="running_services_fix_summary">按 /proc/meminfo 与列表合计统一系统、应用/缓存和可用内存，并修复无法滚动到列表底部的问题。</string>
   <string name="open_running_services">打开正在运行的服务</string>
+  <string name="status_crash_guard_blocked">已因崩溃保护暂停</string>
+  <string name="crash_guard_blocked_hint">点击下方的解除崩溃保护即可立即重新启用钩子。</string>
+  <string name="crash_guard_title">崩溃保护</string>
+  <string name="crash_guard_summary">启动期间连续崩溃时会自动暂停钩子。误触发时可随时在此重置解除。</string>
+  <string name="crash_guard_blocked_summary">当前有宿主进程处于崩溃保护状态。点击下方按钮即可解除并重新启用钩子。</string>
+  <string name="crash_guard_reset">解除崩溃保护</string>
+  <string name="crash_guard_reset_confirm">解除设置、System UI 与 One UI 主屏幕的崩溃保护并重新启用钩子？</string>
+  <string name="crash_guard_reset_action">解除</string>
+  <string name="crash_guard_reset_done">已解除崩溃保护，运行中的宿主将自动恢复。</string>
 </resources>

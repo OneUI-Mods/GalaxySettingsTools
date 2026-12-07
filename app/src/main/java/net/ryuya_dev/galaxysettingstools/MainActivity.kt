@@ -13,21 +13,28 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.snackbar.Snackbar
 
 class MainActivity : AppCompatActivity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var statusCard: MaterialCardView
     private lateinit var status: TextView
     private lateinit var setup: View
+    private lateinit var guardSummary: TextView
     private lateinit var animation: MaterialSwitch
     private lateinit var batteryHealth: MaterialSwitch
     private lateinit var runningServices: MaterialSwitch
-    private var renderedReady: Boolean? = null
+    private var renderedState: Int? = null
 
     private val preferencesChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
-            ConfigProvider.ACTIVE_VERSION, ConfigProvider.BOOT -> updateStatus()
+            ConfigProvider.ACTIVE_VERSION,
+            ConfigProvider.BOOT,
+            ConfigProvider.GUARD_BLOCKED,
+            ConfigProvider.GUARD_BLOCKED_BOOT,
+            ConfigProvider.GUARD_RESET_EPOCH -> updateStatus()
             ConfigProvider.ANIMATION -> animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
             ConfigProvider.BATTERY_HEALTH_INFO ->
                 batteryHealth.isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
@@ -52,6 +59,10 @@ class MainActivity : AppCompatActivity() {
         statusCard = requireViewById(R.id.host_card)
         status = requireViewById(R.id.host_status)
         setup = requireViewById(R.id.host_setup)
+        guardSummary = requireViewById(R.id.crash_guard_summary)
+        requireViewById<View>(R.id.reset_crash_guard).setOnClickListener {
+            confirmResetCrashGuard(root)
+        }
         animation = requireViewById<MaterialSwitch>(R.id.animation_editor).apply {
             isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
             setOnCheckedChangeListener { _, on -> ConfigProvider.saveAnimation(this@MainActivity, on) }
@@ -97,19 +108,71 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus() {
+        val boot = ConfigProvider.bootCount(this)
         val version = prefs.getInt(ConfigProvider.ACTIVE_VERSION, 0)
         val lastBoot = prefs.getInt(ConfigProvider.BOOT, -1)
-        val active = version == BuildConfig.VERSION_CODE && lastBoot >= 0 && lastBoot == ConfigProvider.bootCount(this)
-        if (renderedReady == active) return
-        renderedReady = active
-        val palette = if (active) com.google.android.material.R.attr.colorPrimaryContainer
-            else com.google.android.material.R.attr.colorSurfaceContainerHigh
-        val foreground = if (active) com.google.android.material.R.attr.colorOnPrimaryContainer
-            else com.google.android.material.R.attr.colorOnSurface
+        val active = version == BuildConfig.VERSION_CODE && lastBoot >= 0 && lastBoot == boot
+        val blocked =
+            !active &&
+                prefs.getBoolean(ConfigProvider.GUARD_BLOCKED, false) &&
+                prefs.getInt(ConfigProvider.GUARD_BLOCKED_BOOT, -1) == boot
+        val nextState = when {
+            blocked -> STATE_BLOCKED
+            active -> STATE_READY
+            else -> STATE_WAITING
+        }
+        if (renderedState == nextState) return
+        renderedState = nextState
+        val palette = when (nextState) {
+            STATE_BLOCKED -> com.google.android.material.R.attr.colorErrorContainer
+            STATE_READY -> com.google.android.material.R.attr.colorPrimaryContainer
+            else -> com.google.android.material.R.attr.colorSurfaceContainerHigh
+        }
+        val foreground = when (nextState) {
+            STATE_BLOCKED -> com.google.android.material.R.attr.colorOnErrorContainer
+            STATE_READY -> com.google.android.material.R.attr.colorOnPrimaryContainer
+            else -> com.google.android.material.R.attr.colorOnSurface
+        }
         statusCard.setCardBackgroundColor(MaterialColors.getColor(statusCard, palette))
         status.setTextColor(MaterialColors.getColor(status, foreground))
-        status.setText(if (active) R.string.status_ready else R.string.status_waiting)
-        setup.visibility = if (active) View.GONE else View.VISIBLE
+        status.setText(
+            when (nextState) {
+                STATE_BLOCKED -> R.string.status_crash_guard_blocked
+                STATE_READY -> R.string.status_ready
+                else -> R.string.status_waiting
+            },
+        )
+        setup.visibility = if (nextState == STATE_READY) View.GONE else View.VISIBLE
+        if (nextState == STATE_BLOCKED) {
+            (setup as? TextView)?.setText(R.string.crash_guard_blocked_hint)
+            guardSummary.setText(R.string.crash_guard_blocked_summary)
+        } else {
+            (setup as? TextView)?.setText(
+                if (Build.VERSION.SDK_INT < 37) R.string.module_note_settings_only else R.string.module_note,
+            )
+            guardSummary.setText(R.string.crash_guard_summary)
+        }
+    }
+
+    /** クラッシュ保護の解除確認ダイアログを表示し、承認時に全ホストへ解除エポックを通知する。 */
+    private fun confirmResetCrashGuard(anchor: View) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.crash_guard_reset)
+            .setMessage(R.string.crash_guard_reset_confirm)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.crash_guard_reset_action) { _, _ ->
+                ConfigProvider.resetCrashGuard(this)
+                renderedState = null
+                updateStatus()
+                Snackbar.make(anchor, R.string.crash_guard_reset_done, Snackbar.LENGTH_LONG).show()
+            }
+            .show()
+    }
+
+    companion object {
+        private const val STATE_WAITING = 0
+        private const val STATE_READY = 1
+        private const val STATE_BLOCKED = 2
     }
 
     /** 端末情報のバッテリー情報画面を直接開く（非対応時は端末情報画面へフォールバック）。 */

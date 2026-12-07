@@ -34,4 +34,13 @@
   <string name="running_services_fix_title">Running services memory &amp; scroll fix</string>
   <string name="running_services_fix_summary">Reconcile System, Apps/Cached, and Free memory with /proc/meminfo and list totals, and allow scrolling all the way to the bottom.</string>
   <string name="open_running_services">Open Running services</string>
+  <string name="status_crash_guard_blocked">Paused by crash protection</string>
+  <string name="crash_guard_blocked_hint">Reset crash protection below to re-enable hooks immediately.</string>
+  <string name="crash_guard_title">Crash protection</string>
+  <string name="crash_guard_summary">Pauses hooks automatically after repeated host crashes during startup. You can clear the block here at any time.</string>
+  <string name="crash_guard_blocked_summary">Crash protection is currently active for a host process. Tap below to clear the block and re-enable hooks.</string>
+  <string name="crash_guard_reset">Reset crash protection</string>
+  <string name="crash_guard_reset_confirm">Clear crash protection for Settings, System UI, and One UI Home and re-enable hooks?</string>
+  <string name="crash_guard_reset_action">Reset</string>
+  <string name="crash_guard_reset_done">Crash protection reset. Running hosts re-enable automatically; reopen Settings if needed.</string>
 </resources>

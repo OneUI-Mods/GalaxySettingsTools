@@ -53,4 +53,58 @@ open class StartupPolicyTest {
         assertFalse(StartupPolicy.shouldResetBlockForVersion(74, 74, 37L, 37L))
         assertFalse(StartupPolicy.shouldResetBlockForVersion(74, 74, 0L, 37L))
     }
+
+    @Test
+    open fun backgroundAnrIsExcludedFromCrashCount() {
+        // 純正 BatteryManagerReceiver のような bg anr (importance=125/230) はクラッシュ扱いしない。
+        assertEquals(
+            StartupPolicy.Exit.INTENTIONAL,
+            StartupPolicy.classifyExit(
+                reason = StartupPolicy.REASON_ANR,
+                importance = 125,
+                description = "bg anr: Broadcast of Intent { act=com.samsung.battery.ACTION_BATTERY_INFO_CHANGED }",
+            ),
+        )
+        assertEquals(
+            StartupPolicy.Exit.INTENTIONAL,
+            StartupPolicy.classifyExit(
+                reason = StartupPolicy.REASON_ANR,
+                importance = 230,
+                description = "Broadcast timeout",
+            ),
+        )
+        // フォアグラウンド・可視プロセスの ANR と Java/Native クラッシュは引き続き CRASH 扱い。
+        assertEquals(
+            StartupPolicy.Exit.CRASH,
+            StartupPolicy.classifyExit(
+                reason = StartupPolicy.REASON_ANR,
+                importance = 100,
+                description = "Input dispatching timed out",
+            ),
+        )
+        assertEquals(
+            StartupPolicy.Exit.CRASH,
+            StartupPolicy.classifyExit(
+                reason = StartupPolicy.REASON_CRASH,
+                importance = 300,
+                description = "NullPointerException",
+            ),
+        )
+        assertEquals(
+            StartupPolicy.Exit.CRASH,
+            StartupPolicy.classifyExit(
+                reason = StartupPolicy.REASON_CRASH_NATIVE,
+                importance = 300,
+                description = "SIGSEGV",
+            ),
+        )
+    }
+
+    @Test
+    open fun resetEpochUnblocksCrashGuardWhenUpdated() {
+        assertFalse(StartupPolicy.shouldResetBlockForEpoch(savedResetEpoch = 0L, currentResetEpoch = 0L))
+        assertFalse(StartupPolicy.shouldResetBlockForEpoch(savedResetEpoch = 100L, currentResetEpoch = 100L))
+        assertTrue(StartupPolicy.shouldResetBlockForEpoch(savedResetEpoch = 0L, currentResetEpoch = 100L))
+        assertTrue(StartupPolicy.shouldResetBlockForEpoch(savedResetEpoch = 100L, currentResetEpoch = 200L))
+    }
 }

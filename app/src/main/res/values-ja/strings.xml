@@ -33,4 +33,13 @@
   <string name="running_services_fix_title">実行中のサービスのメモリ集計・スクロール修正</string>
   <string name="running_services_fix_summary">システム・アプリ／キャッシュ・空き容量を /proc/meminfo と一覧合計に整合させ、一覧を最下部までスクロールできるようにします。</string>
   <string name="open_running_services">実行中のサービスを開く</string>
+  <string name="status_crash_guard_blocked">クラッシュ保護により一時停止中</string>
+  <string name="crash_guard_blocked_hint">下の「クラッシュ保護を解除」からすぐにフックを再有効化できます。</string>
+  <string name="crash_guard_title">クラッシュ保護</string>
+  <string name="crash_guard_summary">起動直後の連続クラッシュ検知時にフックを自動停止します。誤検知などで停止した場合はここからいつでも解除できます。</string>
+  <string name="crash_guard_blocked_summary">現在クラッシュ保護が作動しています。下のボタンでブロックを解除してフックを再有効化できます。</string>
+  <string name="crash_guard_reset">クラッシュ保護を解除</string>
+  <string name="crash_guard_reset_confirm">設定・System UI・One UI Home のクラッシュ保護を解除してフックを再有効化しますか？</string>
+  <string name="crash_guard_reset_action">解除する</string>
+  <string name="crash_guard_reset_done">クラッシュ保護を解除しました。起動中のホストへ自動反映されます。</string>
 </resources>

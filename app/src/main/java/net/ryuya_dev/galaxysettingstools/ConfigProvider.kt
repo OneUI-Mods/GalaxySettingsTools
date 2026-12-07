@@ -38,6 +38,30 @@ class ConfigProvider : ContentProvider() {
                 else -> Bundle.EMPTY
             }
         }
+        if (method == METHOD_GUARD_STATE || method == METHOD_GUARD_BLOCKED) {
+            if (!host && !self && !isAllowedDexCacheCaller(callingUid, callingPackage)) {
+                throw SecurityException("Hooked host only")
+            }
+            val appContext = requireNotNull(context)
+            val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return when (method) {
+                METHOD_GUARD_STATE -> Bundle().apply {
+                    putLong(GUARD_RESET_EPOCH, prefs.getLong(GUARD_RESET_EPOCH, 0L))
+                }
+                METHOD_GUARD_BLOCKED -> {
+                    val process = extras?.getString(GUARD_BLOCKED_PROCESS).orEmpty()
+                    val count = bootCount(appContext)
+                    prefs.edit()
+                        .putBoolean(GUARD_BLOCKED, true)
+                        .putString(GUARD_BLOCKED_PROCESS, process)
+                        .putInt(GUARD_BLOCKED_BOOT, count)
+                        .putInt(ACTIVE_VERSION, 0)
+                        .apply()
+                    Bundle.EMPTY
+                }
+                else -> Bundle.EMPTY
+            }
+        }
         if (!host && !self) throw SecurityException("Settings only")
         val prefs = requireNotNull(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return when (method) {
@@ -46,6 +70,7 @@ class ConfigProvider : ContentProvider() {
                 putBoolean("configured", prefs.contains(ANIMATION))
                 putBoolean(BATTERY_HEALTH_INFO, prefs.getBoolean(BATTERY_HEALTH_INFO, true))
                 putBoolean(RUNNING_SERVICES_FIX, prefs.getBoolean(RUNNING_SERVICES_FIX, true))
+                putLong(GUARD_RESET_EPOCH, prefs.getLong(GUARD_RESET_EPOCH, 0L))
             }
             "migrate" -> {
                 val fallback = extras?.getBoolean("enabled", true) ?: true
@@ -59,8 +84,14 @@ class ConfigProvider : ContentProvider() {
                 if (host && extras?.getInt(ACTIVE_VERSION) == BuildConfig.VERSION_CODE) {
                     val count = bootCount(requireNotNull(context))
                     if (count >= 0 && (prefs.getInt(ACTIVE_VERSION, 0) != BuildConfig.VERSION_CODE ||
-                            prefs.getInt(BOOT, -1) != count)) {
-                        prefs.edit().putInt(ACTIVE_VERSION, BuildConfig.VERSION_CODE).putInt(BOOT, count).apply()
+                            prefs.getInt(BOOT, -1) != count ||
+                            prefs.getBoolean(GUARD_BLOCKED, false))) {
+                        prefs.edit()
+                            .putInt(ACTIVE_VERSION, BuildConfig.VERSION_CODE)
+                            .putInt(BOOT, count)
+                            .putBoolean(GUARD_BLOCKED, false)
+                            .remove(GUARD_BLOCKED_PROCESS)
+                            .apply()
                     }
                 }
                 Bundle.EMPTY
@@ -94,9 +125,16 @@ class ConfigProvider : ContentProvider() {
         const val RUNNING_SERVICES_FIX = "running_services_fix"
         const val ACTIVE_VERSION = "active_version"
         const val BOOT = "boot"
+        const val GUARD_RESET_EPOCH = "guard_reset_epoch"
+        const val GUARD_BLOCKED = "guard_blocked"
+        const val GUARD_BLOCKED_PROCESS = "guard_blocked_process"
+        const val GUARD_BLOCKED_BOOT = "guard_blocked_boot"
+        const val METHOD_GUARD_STATE = "guard_state"
+        const val METHOD_GUARD_BLOCKED = "guard_blocked"
         private val animationLock = Any()
         private val batteryHealthLock = Any()
         private val runningServicesLock = Any()
+        private val guardResetLock = Any()
         @Volatile private var knownBoot = -1
 
         fun bootCount(context: Context): Int {
@@ -164,6 +202,41 @@ class ConfigProvider : ContentProvider() {
             return reply.getBoolean(RUNNING_SERVICES_FIX, true)
         }
         private val OLD = Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/modes")
+
+        /** GUI からクラッシュ保護解除エポックを更新し、待機中・ブロック中のホストへ即時通知する。 */
+        fun resetCrashGuard(context: Context): Long {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val nextEpoch = synchronized(guardResetLock) {
+                val prev = prefs.getLong(GUARD_RESET_EPOCH, 0L)
+                val next = maxOf(System.currentTimeMillis(), prev + 1L)
+                prefs.edit()
+                    .putLong(GUARD_RESET_EPOCH, next)
+                    .putBoolean(GUARD_BLOCKED, false)
+                    .remove(GUARD_BLOCKED_PROCESS)
+                    .apply()
+                next
+            }
+            context.contentResolver.notifyChange(URI, null)
+            return nextEpoch
+        }
+
+        /** ホスト側から最新のクラッシュ保護解除エポックを取得する。 */
+        fun guardResetEpoch(context: Context): Long = runCatching {
+            context.contentResolver.call(URI, METHOD_GUARD_STATE, null, null)
+                ?.getLong(GUARD_RESET_EPOCH, 0L) ?: 0L
+        }.getOrDefault(0L)
+
+        /** ブロック状態に入ったホストプロセスをマネージャーへ通知する。 */
+        fun reportGuardBlocked(context: Context, process: String) {
+            runCatching {
+                context.contentResolver.call(
+                    URI,
+                    METHOD_GUARD_BLOCKED,
+                    null,
+                    Bundle().apply { putString(GUARD_BLOCKED_PROCESS, process) },
+                )
+            }
+        }
 
         fun callDexCache(context: Context, method: String, extras: Bundle): Bundle? =
             runCatching { context.contentResolver.call(URI, method, null, extras) }.getOrNull()

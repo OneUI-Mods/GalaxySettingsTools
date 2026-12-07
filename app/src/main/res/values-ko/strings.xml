@@ -33,4 +33,13 @@
   <string name="running_services_fix_title">실행 중인 서비스 메모리·스크롤 수정</string>
   <string name="running_services_fix_summary">시스템·앱/캐시·여유 메모리를 /proc/meminfo 및 목록 합계와 일치시키고 목록 끝까지 스크롤할 수 있게 합니다.</string>
   <string name="open_running_services">실행 중인 서비스 열기</string>
+  <string name="status_crash_guard_blocked">충돌 보호로 일시 중지됨</string>
+  <string name="crash_guard_blocked_hint">아래의 충돌 보호 해제를 누르면 훅을 즉시 다시 활성화할 수 있습니다.</string>
+  <string name="crash_guard_title">충돌 보호</string>
+  <string name="crash_guard_summary">시작 직후 연속 충돌이 감지되면 훅을 자동으로 중지합니다. 필요할 때 언제든 여기서 해제할 수 있습니다.</string>
+  <string name="crash_guard_blocked_summary">현재 충돌 보호가 작동 중입니다. 아래 버튼으로 차단을 해제하고 훅을 다시 활성화할 수 있습니다.</string>
+  <string name="crash_guard_reset">충돌 보호 해제</string>
+  <string name="crash_guard_reset_confirm">설정·System UI·One UI 홈의 충돌 보호를 해제하고 훅을 다시 활성화할까요?</string>
+  <string name="crash_guard_reset_action">해제</string>
+  <string name="crash_guard_reset_done">충돌 보호를 해제했습니다. 실행 중인 호스트에 자동 반영됩니다.</string>
 </resources>

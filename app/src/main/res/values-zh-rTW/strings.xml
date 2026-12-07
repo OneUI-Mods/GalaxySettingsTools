@@ -33,4 +33,13 @@
   <string name="running_services_fix_title">執行中的服務記憶體與捲動修正</string>
   <string name="running_services_fix_summary">依據 /proc/meminfo 與清單合計統一系統、應用程式/快取與可用記憶體，並修正無法捲動至清單底部的問題。</string>
   <string name="open_running_services">開啟執行中的服務</string>
+  <string name="status_crash_guard_blocked">已因當機保護暫停</string>
+  <string name="crash_guard_blocked_hint">點擊下方的解除當機保護即可立即重新啟用鉤子。</string>
+  <string name="crash_guard_title">當機保護</string>
+  <string name="crash_guard_summary">啟動期間連續當機時會自動暫停鉤子。誤觸發時可隨時在此重設解除。</string>
+  <string name="crash_guard_blocked_summary">目前有宿主處理程序處於當機保護狀態。點擊下方按鈕即可解除並重新啟用鉤子。</string>
+  <string name="crash_guard_reset">解除當機保護</string>
+  <string name="crash_guard_reset_confirm">解除設定、System UI 與 One UI 主螢幕的當機保護並重新啟用鉤子？</string>
+  <string name="crash_guard_reset_action">解除</string>
+  <string name="crash_guard_reset_done">已解除當機保護，執行中的宿主將自動恢復。</string>
 </resources>

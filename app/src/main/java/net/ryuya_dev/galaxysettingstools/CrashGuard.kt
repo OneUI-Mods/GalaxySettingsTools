@@ -58,13 +58,19 @@ class CrashGuard private constructor(context: Context, fileName: String) {
         const val FILE: String = "net.ryuya_dev.galaxysettingstools.guard"
         @JvmStatic
         @Throws(Exception::class)
-        fun enter(context: Context): CrashGuard = enter(context, context.packageName, FILE)
+        fun enter(context: Context, resetEpoch: Long = 0L): CrashGuard =
+            enter(context, context.packageName, FILE, resetEpoch)
 
         internal fun resume(context: Context): CrashGuard = CrashGuard(context, FILE).also { guard ->
             guard.file.openRead().use(guard.state::load)
         }
 
-        private fun enter(context: Context, processName: String, fileName: String): CrashGuard {
+        private fun enter(
+            context: Context,
+            processName: String,
+            fileName: String,
+            resetEpoch: Long,
+        ): CrashGuard {
             val guard = CrashGuard(context, fileName)
             try {
                 guard.file.openRead().use { `in` ->
@@ -75,6 +81,7 @@ class CrashGuard private constructor(context: Context, fileName: String) {
             val elapsed = SystemClock.elapsedRealtime()
             val savedModuleVersion = guard.state.getProperty("moduleVersion", "0").toIntOrNull() ?: 0
             val savedHostVersion = guard.state.getProperty("hostVersion", "0").toLongOrNull() ?: 0L
+            val savedResetEpoch = guard.state.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L
             val currentHostVersion = runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
             }.getOrDefault(0L)
@@ -84,7 +91,11 @@ class CrashGuard private constructor(context: Context, fileName: String) {
                 savedHostVersion = savedHostVersion,
                 currentHostVersion = currentHostVersion,
             )
-            if (versionChanged) {
+            val epochReset = StartupPolicy.shouldResetBlockForEpoch(
+                savedResetEpoch = savedResetEpoch,
+                currentResetEpoch = resetEpoch,
+            )
+            if (versionChanged || epochReset) {
                 val wasBlocked = guard.state.getProperty("blocked", "false").toBoolean()
                 guard.state.setProperty("blocked", "false")
                 guard.state.remove("blockedSince")
@@ -93,9 +104,13 @@ class CrashGuard private constructor(context: Context, fileName: String) {
                 guard.state.setProperty("healthy", "true")
                 if (wasBlocked) {
                     HookEntry.log(
-                        "GUARD_RESET_ON_VERSION_CHANGE process=$processName " +
-                            "module=$savedModuleVersion->${BuildConfig.VERSION_CODE} " +
-                            "host=$savedHostVersion->$currentHostVersion",
+                        if (epochReset) {
+                            "GUARD_RESET_BY_USER process=$processName epoch=$savedResetEpoch->$resetEpoch"
+                        } else {
+                            "GUARD_RESET_ON_VERSION_CHANGE process=$processName " +
+                                "module=$savedModuleVersion->${BuildConfig.VERSION_CODE} " +
+                                "host=$savedHostVersion->$currentHostVersion"
+                        },
                     )
                 }
             }
@@ -122,15 +137,12 @@ class CrashGuard private constructor(context: Context, fileName: String) {
                                 exit.getTimestamp() < previous
                         )
                             continue
-                        val reason = exit.getReason()
                         lastExit =
-                            if (
-                                reason == ApplicationExitInfo.REASON_CRASH ||
-                                    reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
-                                    reason == ApplicationExitInfo.REASON_ANR
+                            StartupPolicy.classifyExit(
+                                reason = exit.getReason(),
+                                importance = exit.getImportance(),
+                                description = exit.getDescription(),
                             )
-                                StartupPolicy.Exit.CRASH
-                            else StartupPolicy.Exit.INTENTIONAL
                         break
                     }
                 } catch (ignored: RuntimeException) {
@@ -155,6 +167,9 @@ class CrashGuard private constructor(context: Context, fileName: String) {
             guard.state.setProperty("moduleVersion", BuildConfig.VERSION_CODE.toString())
             if (currentHostVersion > 0L) {
                 guard.state.setProperty("hostVersion", currentHostVersion.toString())
+            }
+            if (resetEpoch > 0L) {
+                guard.state.setProperty("resetEpoch", resetEpoch.toString())
             }
             guard.state.setProperty("attempts", count.toString())
             guard.state.setProperty("started", now.toString())
