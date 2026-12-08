@@ -27,15 +27,43 @@ internal object SystemUiDexResolvers {
         val listenerClass: String,
     )
 
+    private const val FEATURE_NAVIGATION_FRAGMENT_RELOAD = "navigation_fragment_reload"
+    private const val FEATURE_NIGHT_MODE_TRANSITION = "night_mode_transition"
+    private const val FEATURE_NIGHT_MODE_SHADE = "night_mode_shade"
+    internal val FEATURE_NAMES: List<String> = listOf(
+        FEATURE_NAVIGATION_FRAGMENT_RELOAD,
+        FEATURE_NIGHT_MODE_TRANSITION,
+        FEATURE_NIGHT_MODE_SHADE,
+    )
+
     private const val HOST_STATE_CLASS = "com.android.systemui.fragments.FragmentService\$FragmentHostState"
     private const val DEFAULT_TRANSITION_HANDLER = "com.android.wm.shell.transition.DefaultTransitionHandler"
     private const val SCREEN_ROTATION_ANIMATION = "com.android.wm.shell.transition.ScreenRotationAnimation"
     private const val STACK_CONTROLLER_CLASS =
         "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayoutController"
 
+    /** SystemUI 向け 3 機能のキャッシュがすべてインメモリに揃っているかを返す。 */
+    fun isPrepared(context: Context): Boolean =
+        DexFeatureCache.hasAllInMemory(context, context.applicationInfo.sourceDir, FEATURE_NAMES)
+
+    /**
+     * SystemUI 向け 3 機能を 1 回のバッチ IPC でプリフェッチし、
+     * キャッシュミスした機能がある場合のみ単一の DexKitBridge でバックグラウンド解析・保存する。
+     */
+    fun prepareAll(context: Context) {
+        val apkPath = context.applicationInfo.sourceDir
+        val missing = DexFeatureCache.prefetch(context, apkPath, FEATURE_NAMES)
+        if (missing.isEmpty()) return
+        DexFeatureCache.withLazyBridge(apkPath) {
+            if (FEATURE_NAVIGATION_FRAGMENT_RELOAD in missing) resolveNavigationFragmentReload(context)
+            if (FEATURE_NIGHT_MODE_TRANSITION in missing) resolveNightModeTransition(context)
+            if (FEATURE_NIGHT_MODE_SHADE in missing) resolveNightModeShade(context)
+        }
+    }
+
     /** 機能: navigation_fragment_reload */
     fun resolveNavigationFragmentReload(context: Context): NavigationFragmentReloadBindings? {
-        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "navigation_fragment_reload") { bridge ->
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, FEATURE_NAVIGATION_FRAGMENT_RELOAD) { bridge ->
             val callback = bridge.findClass {
                 searchPackages("com.android.systemui.fragments")
                 matcher {
@@ -75,7 +103,7 @@ internal object SystemUiDexResolvers {
 
     /** 機能: night_mode_transition */
     fun resolveNightModeTransition(context: Context): NightModeTransitionBindings? {
-        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "night_mode_transition") { bridge ->
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, FEATURE_NIGHT_MODE_TRANSITION) { bridge ->
             val startMethod = bridge.findMethod {
                 searchPackages("com.android.wm.shell.transition")
                 matcher {
@@ -110,7 +138,7 @@ internal object SystemUiDexResolvers {
 
     /** 機能: night_mode_shade */
     fun resolveNightModeShade(context: Context): NightModeShadeBindings? {
-        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "night_mode_shade") { bridge ->
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, FEATURE_NIGHT_MODE_SHADE) { bridge ->
             val listener = bridge.findClass {
                 searchPackages("com.android.systemui.statusbar.notification.stack")
                 matcher {

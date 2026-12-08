@@ -3,6 +3,7 @@ package net.ryuya_dev.galaxysettingstools
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
@@ -11,24 +12,37 @@ import android.os.Process
 import android.provider.Settings
 import net.ryuya_dev.galaxysettingstools.compat.DexFeatureCache
 
-/** No host API accepts package names, AppOps values, or other privileged requests. */
+/** ホストプロセスとの設定・DexKit キャッシュ・クラッシュ保護状態の連携を担う ContentProvider。 */
 class ConfigProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val callingUid = Binder.getCallingUid()
-        val host = callingUid == Process.SYSTEM_UID && callingPackage == HookEntry.SETTINGS
+        val callerPkg = callingPackage
+        val host = callingUid == Process.SYSTEM_UID && callerPkg == HookEntry.SETTINGS
         val self = callingUid == Process.myUid()
-        if (method == DexFeatureCache.METHOD_READ || method == DexFeatureCache.METHOD_WRITE) {
-            if (!host && !self && !isAllowedDexCacheCaller(callingUid, callingPackage)) {
+        if (method == DexFeatureCache.METHOD_READ ||
+            method == DexFeatureCache.METHOD_READ_BATCH ||
+            method == DexFeatureCache.METHOD_WRITE
+        ) {
+            if (!host && !self && !isAllowedDexCacheCaller(callingUid, callerPkg)) {
                 throw SecurityException("Hooked host only")
             }
             val appContext = requireNotNull(context)
-            val cacheKey = extras?.getString(DexFeatureCache.KEY_CACHE_KEY)?.takeIf { it.isNotEmpty() }
-                ?: return Bundle.EMPTY
             return when (method) {
-                DexFeatureCache.METHOD_READ -> DexFeatureCache.readFromStore(appContext, cacheKey)
+                DexFeatureCache.METHOD_READ -> {
+                    val cacheKey = extras?.getString(DexFeatureCache.KEY_CACHE_KEY)?.takeIf { it.isNotEmpty() }
+                        ?: return Bundle.EMPTY
+                    DexFeatureCache.readFromStore(appContext, cacheKey)
+                }
+                DexFeatureCache.METHOD_READ_BATCH -> {
+                    val cacheKeys = extras?.getStringArrayList(DexFeatureCache.KEY_CACHE_KEYS).orEmpty()
+                    if (cacheKeys.isEmpty()) Bundle.EMPTY
+                    else DexFeatureCache.readBatchFromStore(appContext, cacheKeys)
+                }
                 DexFeatureCache.METHOD_WRITE -> {
+                    val cacheKey = extras?.getString(DexFeatureCache.KEY_CACHE_KEY)?.takeIf { it.isNotEmpty() }
+                        ?: return Bundle.EMPTY
                     val state = extras.getString(DexFeatureCache.KEY_STATE) ?: return Bundle.EMPTY
                     val keys = extras.getStringArrayList(DexFeatureCache.KEY_KEYS).orEmpty()
                     val values = extras.getStringArrayList(DexFeatureCache.KEY_VALUES).orEmpty()
@@ -38,8 +52,8 @@ class ConfigProvider : ContentProvider() {
                 else -> Bundle.EMPTY
             }
         }
-        if (method == METHOD_GUARD_STATE || method == METHOD_GUARD_BLOCKED) {
-            if (!host && !self && !isAllowedDexCacheCaller(callingUid, callingPackage)) {
+        if (method == METHOD_GUARD_STATE || method == METHOD_GUARD_BLOCKED || method == METHOD_GUARD_READY) {
+            if (!host && !self && !isAllowedDexCacheCaller(callingUid, callerPkg)) {
                 throw SecurityException("Hooked host only")
             }
             val appContext = requireNotNull(context)
@@ -49,14 +63,28 @@ class ConfigProvider : ContentProvider() {
                     putLong(GUARD_RESET_EPOCH, prefs.getLong(GUARD_RESET_EPOCH, 0L))
                 }
                 METHOD_GUARD_BLOCKED -> {
-                    val process = extras?.getString(GUARD_BLOCKED_PROCESS).orEmpty()
+                    val process = normalizeHostProcess(extras?.getString(GUARD_BLOCKED_PROCESS), callerPkg)
                     val count = bootCount(appContext)
-                    prefs.edit()
-                        .putBoolean(GUARD_BLOCKED, true)
-                        .putString(GUARD_BLOCKED_PROCESS, process)
-                        .putInt(GUARD_BLOCKED_BOOT, count)
-                        .putInt(ACTIVE_VERSION, 0)
-                        .apply()
+                    synchronized(guardResetLock) {
+                        val edit = prefs.edit()
+                            .putBoolean(guardBlockedKey(process), true)
+                            .putInt(guardBlockedBootKey(process), count)
+                        // Settings 自身のブロック時のみ ACTIVE_VERSION をクリアし、他ホストで上書きしない。
+                        if (process == HookEntry.SETTINGS) {
+                            edit.putInt(ACTIVE_VERSION, 0)
+                        }
+                        edit.commit()
+                    }
+                    Bundle.EMPTY
+                }
+                METHOD_GUARD_READY -> {
+                    val process = normalizeHostProcess(extras?.getString(GUARD_BLOCKED_PROCESS), callerPkg)
+                    synchronized(guardResetLock) {
+                        prefs.edit()
+                            .putBoolean(guardBlockedKey(process), false)
+                            .remove(guardBlockedBootKey(process))
+                            .commit()
+                    }
                     Bundle.EMPTY
                 }
                 else -> Bundle.EMPTY
@@ -83,15 +111,24 @@ class ConfigProvider : ContentProvider() {
             "ready" -> {
                 if (host && extras?.getInt(ACTIVE_VERSION) == BuildConfig.VERSION_CODE) {
                     val count = bootCount(requireNotNull(context))
+                    val settingsBlockedKey = guardBlockedKey(HookEntry.SETTINGS)
+                    val settingsBootKey = guardBlockedBootKey(HookEntry.SETTINGS)
                     if (count >= 0 && (prefs.getInt(ACTIVE_VERSION, 0) != BuildConfig.VERSION_CODE ||
                             prefs.getInt(BOOT, -1) != count ||
+                            prefs.getBoolean(settingsBlockedKey, false) ||
                             prefs.getBoolean(GUARD_BLOCKED, false))) {
-                        prefs.edit()
-                            .putInt(ACTIVE_VERSION, BuildConfig.VERSION_CODE)
-                            .putInt(BOOT, count)
-                            .putBoolean(GUARD_BLOCKED, false)
-                            .remove(GUARD_BLOCKED_PROCESS)
-                            .apply()
+                        synchronized(guardResetLock) {
+                            // Settings のブロック状態のみ解除し、SystemUI / Launcher のブロック状態は保持する。
+                            prefs.edit()
+                                .putInt(ACTIVE_VERSION, BuildConfig.VERSION_CODE)
+                                .putInt(BOOT, count)
+                                .putBoolean(settingsBlockedKey, false)
+                                .remove(settingsBootKey)
+                                .putBoolean(GUARD_BLOCKED, false)
+                                .remove(GUARD_BLOCKED_PROCESS)
+                                .remove(GUARD_BLOCKED_BOOT)
+                                .apply()
+                        }
                     }
                 }
                 Bundle.EMPTY
@@ -106,19 +143,19 @@ class ConfigProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?): Int = throw SecurityException("Read only")
     override fun delete(uri: Uri, s: String?, a: Array<String>?): Int = throw SecurityException("Read only")
 
-    /** DexKit キャッシュ読み書きを許可するフック対象ホストかを判定する。 */
+    /**
+     * DexKit キャッシュ読み書きおよびガード通信を許可するフック対象ホストかを判定する。
+     * targetSdk=37 のパッケージ可視性制限を受けない getPackagesForUid(callingUid) ベースで検証する。
+     */
     private fun isAllowedDexCacheCaller(callingUid: Int, callerPackage: String?): Boolean {
-        if (callerPackage == null) return false
-        if (callerPackage != HookEntry.SYSTEM_UI && callerPackage != HookEntry.LAUNCHER) return false
-        if (callingUid == Process.SYSTEM_UID) return true
-        val expectedUid = runCatching {
-            requireNotNull(context).packageManager.getPackageUid(callerPackage, 0)
-        }.getOrNull() ?: return false
-        return callingUid == expectedUid
+        val uidPackages = runCatching {
+            requireNotNull(context).packageManager.getPackagesForUid(callingUid)
+        }.getOrNull()
+        return isAllowedCallerPackages(callingUid, callerPackage, uidPackages)
     }
 
     companion object {
-        val URI: Uri = Uri.parse("content://net.ryuya_dev.galaxysettingstools.config/settings")
+        val URI: Uri by lazy { Uri.parse("content://net.ryuya_dev.galaxysettingstools.config/settings") }
         const val PREFS = "settings_tools"
         const val ANIMATION = "animation_editor"
         const val BATTERY_HEALTH_INFO = "battery_health_info"
@@ -131,11 +168,75 @@ class ConfigProvider : ContentProvider() {
         const val GUARD_BLOCKED_BOOT = "guard_blocked_boot"
         const val METHOD_GUARD_STATE = "guard_state"
         const val METHOD_GUARD_BLOCKED = "guard_blocked"
+        const val METHOD_GUARD_READY = "guard_ready"
+        val TRACKED_HOSTS: List<String> = listOf(HookEntry.SETTINGS, HookEntry.SYSTEM_UI, HookEntry.LAUNCHER)
+        private val ALLOWED_HOST_PACKAGES: Set<String> = TRACKED_HOSTS.toSet()
         private val animationLock = Any()
         private val batteryHealthLock = Any()
         private val runningServicesLock = Any()
         private val guardResetLock = Any()
         @Volatile private var knownBoot = -1
+
+        /** getPackagesForUid の結果から許可ホスト呼び出し元かを検証する純粋関数。 */
+        internal fun isAllowedCallerPackages(
+            callingUid: Int,
+            callerPackage: String?,
+            uidPackages: Array<String>?,
+        ): Boolean {
+            if (callingUid == Process.SYSTEM_UID) {
+                if (callerPackage != null && callerPackage in ALLOWED_HOST_PACKAGES) return true
+                return uidPackages?.any { it in ALLOWED_HOST_PACKAGES } == true
+            }
+            val packages = uidPackages?.takeIf { it.isNotEmpty() } ?: return false
+            if (callerPackage != null) {
+                return callerPackage in ALLOWED_HOST_PACKAGES && callerPackage in packages
+            }
+            return packages.any { it in ALLOWED_HOST_PACKAGES }
+        }
+
+        /** ホストプロセス名を正規化して識別子へ変換する。 */
+        internal fun normalizeHostProcess(process: String?, fallbackPackage: String?): String {
+            val candidate = process?.takeIf { it.isNotBlank() } ?: fallbackPackage.orEmpty()
+            return when (candidate) {
+                HookEntry.SETTINGS -> HookEntry.SETTINGS
+                HookEntry.SYSTEM_UI -> HookEntry.SYSTEM_UI
+                HookEntry.LAUNCHER -> HookEntry.LAUNCHER
+                else -> HookEntry.SETTINGS
+            }
+        }
+
+        private fun hostSuffix(process: String): String = when (process) {
+            HookEntry.SETTINGS -> "settings"
+            HookEntry.SYSTEM_UI -> "systemui"
+            HookEntry.LAUNCHER -> "launcher"
+            else -> "settings"
+        }
+
+        /** ホスト別のクラッシュ保護ブロック状態キーを返す。 */
+        fun guardBlockedKey(process: String): String = "${GUARD_BLOCKED}_${hostSuffix(process)}"
+
+        /** ホスト別のクラッシュ保護ブロック発生ブート番号キーを返す。 */
+        fun guardBlockedBootKey(process: String): String = "${GUARD_BLOCKED_BOOT}_${hostSuffix(process)}"
+
+        /** 現在のブートでクラッシュ保護によりブロック中の全ホストを返す。 */
+        fun blockedHosts(prefs: SharedPreferences, currentBoot: Int): Set<String> {
+            val blocked = linkedSetOf<String>()
+            for (host in TRACKED_HOSTS) {
+                if (prefs.getBoolean(guardBlockedKey(host), false) &&
+                    prefs.getInt(guardBlockedBootKey(host), -1) == currentBoot
+                ) {
+                    blocked += host
+                }
+            }
+            // 旧バージョンの単一キーが残存している場合の後方互換判定
+            if (blocked.isEmpty() &&
+                prefs.getBoolean(GUARD_BLOCKED, false) &&
+                prefs.getInt(GUARD_BLOCKED_BOOT, -1) == currentBoot
+            ) {
+                blocked += normalizeHostProcess(prefs.getString(GUARD_BLOCKED_PROCESS, null), null)
+            }
+            return blocked
+        }
 
         fun bootCount(context: Context): Int {
             val cached = knownBoot
@@ -143,6 +244,17 @@ class ConfigProvider : ContentProvider() {
             return Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
                 .also { if (it >= 0) knownBoot = it }
         }
+
+        /** モジュール更新時の道連れ終了を防ぐため unstable client 経由で ConfigProvider を呼び出す。 */
+        private fun callProvider(
+            context: Context,
+            method: String,
+            arg: String? = null,
+            extras: Bundle? = null,
+        ): Bundle? =
+            context.contentResolver.acquireUnstableContentProviderClient(URI)?.use { client ->
+                client.call(method, arg, extras)
+            }
 
         fun saveAnimation(context: Context, enabled: Boolean) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -173,9 +285,7 @@ class ConfigProvider : ContentProvider() {
 
         /** 設定アプリ側からバッテリー詳細表示機能の有効状態を読み取る。 */
         fun batteryHealthInfoEnabled(context: Context): Boolean {
-            val reply = runCatching {
-                context.contentResolver.call(URI, "read", null, null)
-            }.getOrNull() ?: return true
+            val reply = runCatching { callProvider(context, "read") }.getOrNull() ?: return true
             return reply.getBoolean(BATTERY_HEALTH_INFO, true)
         }
 
@@ -196,24 +306,27 @@ class ConfigProvider : ContentProvider() {
 
         /** 設定アプリ側から実行中のサービス修正機能の有効状態を読み取る。 */
         fun runningServicesFixEnabled(context: Context): Boolean {
-            val reply = runCatching {
-                context.contentResolver.call(URI, "read", null, null)
-            }.getOrNull() ?: return true
+            val reply = runCatching { callProvider(context, "read") }.getOrNull() ?: return true
             return reply.getBoolean(RUNNING_SERVICES_FIX, true)
         }
-        private val OLD = Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/modes")
+        private val OLD: Uri by lazy { Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/modes") }
 
-        /** GUI からクラッシュ保護解除エポックを更新し、待機中・ブロック中のホストへ即時通知する。 */
+        /** GUI からクラッシュ保護解除エポックを同期保存し、待機中・ブロック中の全ホストへ即時通知する。 */
         fun resetCrashGuard(context: Context): Long {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val nextEpoch = synchronized(guardResetLock) {
                 val prev = prefs.getLong(GUARD_RESET_EPOCH, 0L)
                 val next = maxOf(System.currentTimeMillis(), prev + 1L)
-                prefs.edit()
+                val edit = prefs.edit()
                     .putLong(GUARD_RESET_EPOCH, next)
                     .putBoolean(GUARD_BLOCKED, false)
                     .remove(GUARD_BLOCKED_PROCESS)
-                    .apply()
+                    .remove(GUARD_BLOCKED_BOOT)
+                for (host in TRACKED_HOSTS) {
+                    edit.putBoolean(guardBlockedKey(host), false)
+                    edit.remove(guardBlockedBootKey(host))
+                }
+                edit.commit()
                 next
             }
             context.contentResolver.notifyChange(URI, null)
@@ -222,15 +335,14 @@ class ConfigProvider : ContentProvider() {
 
         /** ホスト側から最新のクラッシュ保護解除エポックを取得する。 */
         fun guardResetEpoch(context: Context): Long = runCatching {
-            context.contentResolver.call(URI, METHOD_GUARD_STATE, null, null)
-                ?.getLong(GUARD_RESET_EPOCH, 0L) ?: 0L
+            callProvider(context, METHOD_GUARD_STATE)?.getLong(GUARD_RESET_EPOCH, 0L) ?: 0L
         }.getOrDefault(0L)
 
         /** ブロック状態に入ったホストプロセスをマネージャーへ通知する。 */
         fun reportGuardBlocked(context: Context, process: String) {
             runCatching {
-                context.contentResolver.call(
-                    URI,
+                callProvider(
+                    context,
                     METHOD_GUARD_BLOCKED,
                     null,
                     Bundle().apply { putString(GUARD_BLOCKED_PROCESS, process) },
@@ -238,12 +350,36 @@ class ConfigProvider : ContentProvider() {
             }
         }
 
+        /** ホストプロセスが正常起動したことをマネージャーへ通知し、当該ホストのブロック表示のみ解除する。 */
+        fun reportHostReady(context: Context, process: String) {
+            runCatching {
+                callProvider(
+                    context,
+                    METHOD_GUARD_READY,
+                    null,
+                    Bundle().apply { putString(GUARD_BLOCKED_PROCESS, process) },
+                )
+            }
+        }
+
+        /** Settings 側の正常起動とモジュール稼働バージョンを報告する。 */
+        fun reportSettingsReady(context: Context) {
+            runCatching {
+                callProvider(
+                    context,
+                    "ready",
+                    null,
+                    Bundle().apply { putInt(ACTIVE_VERSION, BuildConfig.VERSION_CODE) },
+                )
+            }
+        }
+
         fun callDexCache(context: Context, method: String, extras: Bundle): Bundle? =
-            runCatching { context.contentResolver.call(URI, method, null, extras) }.getOrNull()
+            runCatching { callProvider(context, method, null, extras) }.getOrNull()
 
         fun animationEnabled(context: Context): Boolean {
             val resolver = context.contentResolver
-            val reply = requireNotNull(resolver.call(URI, "read", null, null))
+            val reply = requireNotNull(callProvider(context, "read"))
             if (reply.getBoolean("configured")) return reply.getBoolean("enabled")
             val migrated = runCatching {
                 resolver.query(OLD, null, null, null, null)?.use { cursor ->
@@ -254,7 +390,7 @@ class ConfigProvider : ContentProvider() {
                     }
                 }
             }.getOrNull() ?: return reply.getBoolean("enabled", true)
-            return resolver.call(URI, "migrate", null, Bundle().apply { putBoolean("enabled", migrated) })
+            return callProvider(context, "migrate", null, Bundle().apply { putBoolean("enabled", migrated) })
                 ?.getBoolean("enabled", migrated) ?: migrated
         }
     }

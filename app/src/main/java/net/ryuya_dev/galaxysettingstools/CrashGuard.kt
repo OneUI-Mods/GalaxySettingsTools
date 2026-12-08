@@ -62,7 +62,11 @@ class CrashGuard private constructor(context: Context, fileName: String) {
             enter(context, context.packageName, FILE, resetEpoch)
 
         internal fun resume(context: Context): CrashGuard = CrashGuard(context, FILE).also { guard ->
-            guard.file.openRead().use(guard.state::load)
+            try {
+                guard.file.openRead().use(guard.state::load)
+            } catch (_: FileNotFoundException) {
+                // ホットリロード時にガードファイルが未作成・削除済みでも安全に継続する。
+            }
         }
 
         private fun enter(

@@ -107,4 +107,11 @@ open class StartupPolicyTest {
         assertTrue(StartupPolicy.shouldResetBlockForEpoch(savedResetEpoch = 0L, currentResetEpoch = 100L))
         assertTrue(StartupPolicy.shouldResetBlockForEpoch(savedResetEpoch = 100L, currentResetEpoch = 200L))
     }
+
+    @Test
+    open fun platformSupportDoesNotDependOnManufacturer() {
+        assertFalse(StartupPolicy.supportsPlatform(34))
+        assertTrue(StartupPolicy.supportsPlatform(35))
+        assertTrue(StartupPolicy.supportsPlatform(37))
+    }
 }

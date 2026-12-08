@@ -73,6 +73,10 @@ object StartupPolicy {
     fun shouldResetBlockForEpoch(savedResetEpoch: Long, currentResetEpoch: Long): Boolean =
         currentResetEpoch > 0L && currentResetEpoch != savedResetEpoch
 
+    /** メーカー名に依存せず対応 SDK レベルでプラットフォーム対応を判定する。 */
+    @JvmStatic
+    fun supportsPlatform(sdk: Int): Boolean = sdk >= 35
+
     enum class Exit {
         CRASH,
         INTENTIONAL,

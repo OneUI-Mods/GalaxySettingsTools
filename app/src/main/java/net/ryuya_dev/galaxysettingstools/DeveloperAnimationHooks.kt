@@ -328,6 +328,8 @@ class DeveloperAnimationHooks {
     }
 
     companion object {
+        internal fun controllerNames(): List<String> = CONTROLLERS?.filterNotNull().orEmpty()
+
         private val CONTROLLERS: Array<String?>? =
             arrayOf<String?>(
                 "WindowAnimationScalePreferenceController",

@@ -4,7 +4,6 @@ import android.app.Application
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -16,11 +15,16 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import net.ryuya_dev.galaxysettingstools.compat.DexFeatureCache
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
+import net.ryuya_dev.galaxysettingstools.compat.SystemUiDexResolvers
+import java.util.concurrent.atomic.AtomicLong
 
 class HookEntry : XposedModule() {
     private val main = Handler(Looper.getMainLooper())
+    private val startGeneration = AtomicLong(0L)
     private var startHook: ModernHook.Handle? = null
     private var host: Application? = null
+    private var preparingLoader: ClassLoader? = null
     private var blockedLoader: ClassLoader? = null
     private var blockedResetEpoch: Long = 0L
     private var guardResetObserver: ContentObserver? = null
@@ -56,9 +60,31 @@ class HookEntry : XposedModule() {
                 startHook = null
                 host = app
                 HostStartupGate.whenUnlocked(app) {
+                    prepareAndStartHost(app, loader, process)
+                }
+            }
+        })
+    }
+
+    /**
+     * ガード判定および DexKit キャッシュ一括プリフェッチ／探索をバックグラウンドワーカーで完了させ、
+     * メインスレッドを同期 IPC・同期 DexKit スキャンでブロックせずにフックを導入する。
+     */
+    private fun prepareAndStartHost(app: Application, loader: ClassLoader, process: String) {
+        val generation = startGeneration.incrementAndGet()
+        preparingLoader = loader
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            runCatching {
+                val resetEpoch = ConfigProvider.guardResetEpoch(app)
+                val guard = CrashGuard.enter(app, resetEpoch)
+                if (!guard.blocked()) {
+                    prepareHostDexFeatures(app)
+                }
+                main.post {
+                    if (startGeneration.get() != generation || host !== app) return@post
+                    preparingLoader = null
                     runCatching {
-                        val resetEpoch = ConfigProvider.guardResetEpoch(app)
-                        val guard = CrashGuard.enter(app, resetEpoch)
                         if (guard.blocked()) {
                             enterBlockedState(app, loader, process, resetEpoch)
                         } else {
@@ -67,8 +93,32 @@ class HookEntry : XposedModule() {
                         }
                     }.onFailure { log("HOST_START process=$process ${it.javaClass.simpleName}: ${it.message}") }
                 }
+            }.onFailure {
+                main.post {
+                    if (startGeneration.get() == generation) preparingLoader = null
+                }
+                log("HOST_START process=$process ${it.javaClass.simpleName}: ${it.message}")
             }
-        })
+        }, "SettingsToolsPrepare").start()
+    }
+
+    /** ホスト種別ごとの DexKit キャッシュがすべてインメモリに揃っているか確認する。 */
+    private fun isHostDexPrepared(app: Application): Boolean = when (app.packageName) {
+        SETTINGS -> SettingsDexResolvers.isPrepared(app, includeExtended = Build.VERSION.SDK_INT >= 37)
+        SYSTEM_UI -> SystemUiDexResolvers.isPrepared(app)
+        else -> true
+    }
+
+    /** ホスト種別ごとの DexKit キャッシュをバッチ IPC プリフェッチし、ミス分のみ単一ブリッジで解析する。 */
+    private fun prepareHostDexFeatures(app: Application) {
+        when (app.packageName) {
+            SETTINGS -> SettingsDexResolvers.prepareAll(
+                context = app,
+                includeExtended = Build.VERSION.SDK_INT >= 37,
+                controllerSimpleNames = DeveloperAnimationHooks.controllerNames(),
+            )
+            SYSTEM_UI -> SystemUiDexResolvers.prepareAll(app)
+        }
     }
 
     private fun installHost(
@@ -99,6 +149,12 @@ class HookEntry : XposedModule() {
         auxiliary = AuxiliaryRuntime(loader, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
+        main.post {
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                ConfigProvider.reportHostReady(app, app.packageName)
+            }, "SettingsToolsAuxReady").start()
+        }
         val ready = if (isLauncher) "LAUNCHER_HOOKS_READY" else "NAVIGATION_SYSTEMUI_READY"
         log("$ready version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
     }
@@ -124,19 +180,18 @@ class HookEntry : XposedModule() {
             scope.onRetire(it.nightMode::close)
         }
         try {
+            // DexKit 解析はバックグラウンドワーカーで事前完了済みのため、ここではキャッシュ参照とフック登録のみ実行する。
             SystemUiHookScopes.bind(scope) {
-                DexFeatureCache.withLazyBridge(app.applicationInfo.sourceDir) {
-                    editor.install(app, loader)
-                    batteryHealth.install(app, loader)
-                    runningServices.install(app, loader)
-                    extended?.startup?.install(app, loader, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode)
-                    extended?.sound?.install(app, loader)
-                    filter.install(app, loader, optimizeStorage = extended != null)
-                    if (extended != null) {
-                        StockCameraCutoutHooks.install(app, loader)
-                        extended.navigation.install(app, loader, extended.nightMode)
-                        extended.nightMode.install(app, loader)
-                    }
+                editor.install(app, loader)
+                batteryHealth.install(app, loader)
+                runningServices.install(app, loader)
+                extended?.startup?.install(app, loader, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode)
+                extended?.sound?.install(app, loader)
+                filter.install(app, loader, optimizeStorage = extended != null)
+                if (extended != null) {
+                    StockCameraCutoutHooks.install(app, loader)
+                    extended.navigation.install(app, loader, extended.nightMode)
+                    extended.nightMode.install(app, loader)
                 }
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
@@ -155,10 +210,7 @@ class HookEntry : XposedModule() {
         main.post {
             Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                runCatching {
-                    app.contentResolver.call(ConfigProvider.URI, "ready", null,
-                        Bundle().apply { putInt(ConfigProvider.ACTIVE_VERSION, BuildConfig.VERSION_CODE) })
-                }
+                ConfigProvider.reportSettingsReady(app)
             }, "SettingsToolsReady").start()
         }
         log("SETTINGS_HOOKS_READY version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
@@ -168,20 +220,23 @@ class HookEntry : XposedModule() {
         val settings = runtime
         val other = auxiliary
         val app = host ?: return@run false
-        val loader = settings?.loader ?: other?.loader ?: blockedLoader ?: return@run false
+        val loader = settings?.loader ?: other?.loader ?: blockedLoader ?: preparingLoader ?: return@run false
         val wasBlocked = settings == null && other == null && blockedLoader != null
-        val healthAt = if (wasBlocked) -1L else settings?.healthAt ?: other?.healthAt ?: 0L
+        val wasPreparing = settings == null && other == null && blockedLoader == null && preparingLoader != null
+        val healthAt = if (wasBlocked || wasPreparing) -1L else settings?.healthAt ?: other?.healthAt ?: 0L
         if (settings != null && (!settings.editor.readyForHotReload() || !settings.filter.readyForHotReload() ||
                 settings.extended?.readyForHotReload() == false)) return@run false
-        if (!wasBlocked && !SystemUiHookScopes.tryRetire {
+        if (!wasBlocked && !wasPreparing && !SystemUiHookScopes.tryRetire {
                 val views = settings?.let {
                     (it.editor.liveControllers().asList() + it.extended?.sound?.liveState().orEmpty() + it.filter.liveState()).toTypedArray()
                 } ?: emptyArray<Any>()
                 param.setSavedInstanceState(arrayOf(app, loader, views, healthAt))
             }) return@run false
-        if (wasBlocked) {
+        if (wasBlocked || wasPreparing) {
             param.setSavedInstanceState(arrayOf(app, loader, emptyArray<Any>(), healthAt))
         }
+        startGeneration.incrementAndGet()
+        preparingLoader = null
         runtime = null
         auxiliary = null
         clearBlockedState(app)
@@ -199,22 +254,46 @@ class HookEntry : XposedModule() {
         val views = previous[2] as Array<*>
         val healthAt = previous[3] as Long
         check(MainThreadReload.run(main) {
+            host = app
+            param.oldHookHandles.forEach { it.unhook() }
             if (healthAt < 0L) {
-                // 旧バージョンで CrashGuard にブロックされていた場合、更新後のバージョンまたは解除エポックで再判定する。
-                host = app
-                val resetEpoch = ConfigProvider.guardResetEpoch(app)
-                val guard = CrashGuard.enter(app, resetEpoch)
-                if (guard.blocked()) {
-                    enterBlockedState(app, loader, param.processName, resetEpoch)
-                } else {
-                    clearBlockedState(app)
-                    installHost(app, loader, guard, emptyArray<Any>(), HEALTH_DELAY_MS)
-                }
-            } else {
+                // 旧バージョンでブロック中・準備中だった場合はバックグラウンドで再判定＋キャッシュ準備を行う。
+                prepareAndStartHost(app, loader, param.processName)
+            } else if (isHostDexPrepared(app)) {
                 val guard = if (healthAt > 0) CrashGuard.resume(app) else null
                 installHost(app, loader, guard, views, (healthAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            } else {
+                // バージョン更新直後でキャッシュ未準備の場合はバックグラウンド準備後に再接続する。
+                val generation = startGeneration.incrementAndGet()
+                preparingLoader = loader
+                Thread({
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    runCatching {
+                        val guard = if (healthAt > 0) CrashGuard.resume(app) else null
+                        prepareHostDexFeatures(app)
+                        main.post {
+                            if (startGeneration.get() != generation || host !== app) return@post
+                            preparingLoader = null
+                            runCatching {
+                                installHost(
+                                    app,
+                                    loader,
+                                    guard,
+                                    views,
+                                    (healthAt - SystemClock.uptimeMillis()).coerceAtLeast(0),
+                                )
+                            }.onFailure {
+                                log("HOT_RELOAD_INSTALL_ERROR process=${param.processName} ${it.javaClass.simpleName}: ${it.message}")
+                            }
+                        }
+                    }.onFailure {
+                        main.post {
+                            if (startGeneration.get() == generation) preparingLoader = null
+                        }
+                        log("HOT_RELOAD_PREPARE_ERROR process=${param.processName} ${it.javaClass.simpleName}: ${it.message}")
+                    }
+                }, "SettingsToolsHotReload").start()
             }
-            param.oldHookHandles.forEach { it.unhook() }
             log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
             true
         })
@@ -243,15 +322,20 @@ class HookEntry : XposedModule() {
                     clearBlockedState(currentHost)
                     return
                 }
+                val generation = startGeneration.get()
                 Thread({
                     Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                     val latestEpoch = ConfigProvider.guardResetEpoch(currentHost)
                     if (!StartupPolicy.shouldResetBlockForEpoch(blockedResetEpoch, latestEpoch)) return@Thread
+                    val guard = runCatching { CrashGuard.enter(currentHost, latestEpoch) }.getOrNull() ?: return@Thread
+                    if (!guard.blocked()) {
+                        runCatching { prepareHostDexFeatures(currentHost) }
+                    }
                     main.post {
-                        if (host !== currentHost || blockedLoader !== currentLoader ||
+                        if (startGeneration.get() != generation ||
+                            host !== currentHost || blockedLoader !== currentLoader ||
                             runtime != null || auxiliary != null) return@post
                         runCatching {
-                            val guard = CrashGuard.enter(currentHost, latestEpoch)
                             if (!guard.blocked()) {
                                 clearBlockedState(currentHost)
                                 installHost(currentHost, currentLoader, guard, emptyArray<Any>(), HEALTH_DELAY_MS)
@@ -316,8 +400,9 @@ class HookEntry : XposedModule() {
         const val LAUNCHER = "com.sec.android.app.launcher"
         const val SYSTEM_UI = "com.android.systemui"
         const val SETTINGS = "com.android.settings"
-        fun supportsPlatform(sdk: Int = Build.VERSION.SDK_INT): Boolean =
-            sdk >= 35 && "samsung".equals(Build.MANUFACTURER, ignoreCase = true)
+
+        /** メーカー名縛りは設けず、対応 SDK と対象パッケージ・クラス契約の一致で判定する。 */
+        fun supportsPlatform(sdk: Int = Build.VERSION.SDK_INT): Boolean = StartupPolicy.supportsPlatform(sdk)
         fun log(message: String) = ModernHook.log(message)
     }
 }

@@ -29,16 +29,15 @@ class MainActivity : AppCompatActivity() {
     private var renderedState: Int? = null
 
     private val preferencesChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        when (key) {
-            ConfigProvider.ACTIVE_VERSION,
-            ConfigProvider.BOOT,
-            ConfigProvider.GUARD_BLOCKED,
-            ConfigProvider.GUARD_BLOCKED_BOOT,
-            ConfigProvider.GUARD_RESET_EPOCH -> updateStatus()
-            ConfigProvider.ANIMATION -> animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
-            ConfigProvider.BATTERY_HEALTH_INFO ->
+        when {
+            key == ConfigProvider.ACTIVE_VERSION ||
+                key == ConfigProvider.BOOT ||
+                key == ConfigProvider.GUARD_RESET_EPOCH ||
+                key?.startsWith(ConfigProvider.GUARD_BLOCKED) == true -> updateStatus()
+            key == ConfigProvider.ANIMATION -> animation.isChecked = prefs.getBoolean(ConfigProvider.ANIMATION, true)
+            key == ConfigProvider.BATTERY_HEALTH_INFO ->
                 batteryHealth.isChecked = prefs.getBoolean(ConfigProvider.BATTERY_HEALTH_INFO, true)
-            ConfigProvider.RUNNING_SERVICES_FIX ->
+            key == ConfigProvider.RUNNING_SERVICES_FIX ->
                 runningServices.isChecked = prefs.getBoolean(ConfigProvider.RUNNING_SERVICES_FIX, true)
         }
     }
@@ -112,10 +111,8 @@ class MainActivity : AppCompatActivity() {
         val version = prefs.getInt(ConfigProvider.ACTIVE_VERSION, 0)
         val lastBoot = prefs.getInt(ConfigProvider.BOOT, -1)
         val active = version == BuildConfig.VERSION_CODE && lastBoot >= 0 && lastBoot == boot
-        val blocked =
-            !active &&
-                prefs.getBoolean(ConfigProvider.GUARD_BLOCKED, false) &&
-                prefs.getInt(ConfigProvider.GUARD_BLOCKED_BOOT, -1) == boot
+        // いずれかのホスト（Settings / SystemUI / Launcher）が現在ブートでブロック中なら必ず警告状態を表示する。
+        val blocked = ConfigProvider.blockedHosts(prefs, boot).isNotEmpty()
         val nextState = when {
             blocked -> STATE_BLOCKED
             active -> STATE_READY

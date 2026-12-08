@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Looper
-import net.ryuya_dev.galaxysettingstools.compat.DexFeatureCache
 import java.util.WeakHashMap
 
 internal object NavigationOverlayNotifications {
@@ -23,16 +22,11 @@ internal object NavigationOverlayNotifications {
         val assets = NavigationOverlayAssets(loader)
         val initialPaths = assets.paths(app)
         val previousPaths = WeakHashMap<Any, List<String>>()
-        var fragments: NavigationFragmentReload? = null
-        var nightNavigation: NightModeNavigationRefresh? = null
-        var nightMode: NightModeTransitionHooks? = null
-        var shade: NightModeShadeRendering? = null
-        DexFeatureCache.withLazyBridge(app.applicationInfo.sourceDir) {
-            fragments = NavigationFragmentReload.install(app, loader)
-            nightNavigation = NightModeNavigationRefresh.install(loader)
-            nightMode = NightModeTransitionHooks.install(app, loader) { nightNavigation?.fadeStarted(it) }
-            shade = NightModeShadeRendering.install(app, loader)
-        }
+        // DexKit 解析は起動時にバックグラウンドワーカーで事前完了済みのため、メインスレッドではキャッシュのみ参照する。
+        val fragments = NavigationFragmentReload.install(app, loader)
+        val nightNavigation = NightModeNavigationRefresh.install(loader)
+        val nightMode = NightModeTransitionHooks.install(app, loader) { nightNavigation?.fadeStarted(it) }
+        val shade = NightModeShadeRendering.install(app, loader)
         val nightNotifications = NightModeNotificationHooks.install(loader)
         val nightVolume = NightModeVolumePanelHooks.install(app, loader)
         val quickPanel = NightModeQuickPanelHooks.install(loader)

@@ -77,7 +77,17 @@ internal object SettingsDexResolvers {
         val disableExtendedAppBarMethod: String,
     )
 
-    private const val SOUND_SETTINGS_DEFAULT = "com.samsung.android.settings.asbase.audio.SoundSettings"
+    private const val FEATURE_SOUND_PLAYBACK_SETTINGS = "sound_playback_settings"
+    private const val FEATURE_SOUND_PLAYBACK_LIST = "sound_playback_list"
+    private const val FEATURE_STOCK_APPS_FILTER = "stock_apps_filter"
+    private const val FEATURE_DEVELOPER_ANIMATION = "developer_animation"
+    private const val FEATURE_STOCK_ACCOUNT_PROFILE = "stock_account_profile"
+    private const val FEATURE_STOCK_NAVIGATION_MODE = "stock_navigation_mode"
+    private const val FEATURE_STOCK_NIGHT_MODE = "stock_night_mode"
+    private const val FEATURE_STOCK_CAMERA_CUTOUT = "stock_camera_cutout"
+    private const val FEATURE_BATTERY_HEALTH_INFO = "battery_health_info"
+    private const val FEATURE_RUNNING_SERVICES_FIX = "running_services_fix"
+
     private const val DASHBOARD_FRAGMENT_DEFAULT = "com.android.settings.dashboard.DashboardFragment"
     private const val SETTINGS_ACTIVITY_DEFAULT = "com.android.settings.SettingsActivity"
     private const val MANAGE_APPS_CLASS = "com.android.settings.applications.manageapplications.ManageApplications"
@@ -95,19 +105,54 @@ internal object SettingsDexResolvers {
         "com.samsung.android.settings.display.CameraCutoutFragment"
     private const val BATTERY_INFO_PACKAGE =
         "com.samsung.android.settings.deviceinfo.batteryinfo"
-    private const val BATTERY_UTILS_DEFAULT = "$BATTERY_INFO_PACKAGE.BatteryInfoUtils"
-    private const val BATTERY_HEALTH_CONTROLLER_DEFAULT =
-        "$BATTERY_INFO_PACKAGE.BatteryHealthPreferenceController"
-    private const val BATTERY_FRAGMENT_DEFAULT = "$BATTERY_INFO_PACKAGE.SecBatteryInfoFragment"
-    private const val RUNNING_SERVICES_DEFAULT = "com.android.settings.applications.RunningServices"
-    private const val RUNNING_PROCESSES_VIEW_DEFAULT =
-        "com.android.settings.applications.RunningProcessesView"
-    private const val SEC_SETTINGS_BASE_ACTIVITY_DEFAULT =
-        "com.samsung.android.settings.core.SecSettingsBaseActivity"
+
+    /** Settings ホストで事前解決する機能キー一覧を返す。 */
+    internal fun featureNames(includeExtended: Boolean): List<String> = buildList {
+        add(FEATURE_DEVELOPER_ANIMATION)
+        add(FEATURE_BATTERY_HEALTH_INFO)
+        add(FEATURE_RUNNING_SERVICES_FIX)
+        add(FEATURE_STOCK_APPS_FILTER)
+        if (includeExtended) {
+            add(FEATURE_SOUND_PLAYBACK_SETTINGS)
+            add(FEATURE_SOUND_PLAYBACK_LIST)
+            add(FEATURE_STOCK_ACCOUNT_PROFILE)
+            add(FEATURE_STOCK_NAVIGATION_MODE)
+            add(FEATURE_STOCK_NIGHT_MODE)
+            add(FEATURE_STOCK_CAMERA_CUTOUT)
+        }
+    }
+
+    /** 対象機能すべてのキャッシュがインメモリに揃っているかを返す。 */
+    fun isPrepared(context: Context, includeExtended: Boolean): Boolean =
+        DexFeatureCache.hasAllInMemory(context, context.applicationInfo.sourceDir, featureNames(includeExtended))
+
+    /**
+     * Settings 向け全機能を 1 回のバッチ IPC でプリフェッチし、
+     * キャッシュミスした機能がある場合のみ単一の DexKitBridge でバックグラウンド解析・保存する。
+     */
+    fun prepareAll(context: Context, includeExtended: Boolean, controllerSimpleNames: List<String>) {
+        val apkPath = context.applicationInfo.sourceDir
+        val missing = DexFeatureCache.prefetch(context, apkPath, featureNames(includeExtended))
+        if (missing.isEmpty()) return
+        DexFeatureCache.withLazyBridge(apkPath) {
+            if (FEATURE_DEVELOPER_ANIMATION in missing) resolveDeveloperAnimation(context, controllerSimpleNames)
+            if (FEATURE_BATTERY_HEALTH_INFO in missing) resolveBatteryHealthInfo(context)
+            if (FEATURE_RUNNING_SERVICES_FIX in missing) resolveRunningServices(context)
+            if (FEATURE_STOCK_APPS_FILTER in missing) resolveStockAppsFilter(context)
+            if (includeExtended) {
+                if (FEATURE_SOUND_PLAYBACK_SETTINGS in missing) resolveSoundPlaybackSettings(context)
+                if (FEATURE_SOUND_PLAYBACK_LIST in missing) resolveSoundPlaybackList(context)
+                if (FEATURE_STOCK_ACCOUNT_PROFILE in missing) resolveStockAccountProfile(context)
+                if (FEATURE_STOCK_NAVIGATION_MODE in missing) resolveStockNavigationMode(context)
+                if (FEATURE_STOCK_NIGHT_MODE in missing) resolveStockNightMode(context)
+                if (FEATURE_STOCK_CAMERA_CUTOUT in missing) resolveStockCameraCutout(context)
+            }
+        }
+    }
 
     /** 機能: sound_playback_settings */
     fun resolveSoundPlaybackSettings(context: Context): SoundPlaybackSettingsBindings? {
-        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "sound_playback_settings") { bridge ->
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, FEATURE_SOUND_PLAYBACK_SETTINGS) { bridge ->
             val soundClass = bridge.findClass {
                 searchPackages("com.samsung.android.settings.asbase.audio")
                 matcher {
@@ -128,12 +173,12 @@ internal object SettingsDexResolvers {
                         }
                     }
                 }
-            }.singleOrNull()?.name ?: DASHBOARD_FRAGMENT_DEFAULT
+            }.singleOrNull()?.name ?: return@resolve null
 
             val settingsActivity = bridge.findClass {
                 searchPackages("com.android.settings")
                 matcher { className = SETTINGS_ACTIVITY_DEFAULT }
-            }.singleOrNull()?.name ?: SETTINGS_ACTIVITY_DEFAULT
+            }.singleOrNull()?.name ?: return@resolve null
 
             mapOf(
                 "sound" to soundClass,
@@ -142,9 +187,14 @@ internal object SettingsDexResolvers {
             )
         } ?: return null
 
-        val sound = raw["sound"] ?: SOUND_SETTINGS_DEFAULT
-        val dashboard = raw["dashboard"] ?: DASHBOARD_FRAGMENT_DEFAULT
-        val activity = raw["activity"] ?: SETTINGS_ACTIVITY_DEFAULT
+        return buildSoundPlaybackSettingsBindings(raw)
+    }
+
+    /** 未一致・欠損キーを既定値で補完せず検証して SoundPlaybackSettingsBindings を構築する。 */
+    internal fun buildSoundPlaybackSettingsBindings(raw: Map<String, String>): SoundPlaybackSettingsBindings? {
+        val sound = raw["sound"]?.takeIf { it.isNotEmpty() } ?: return null
+        val dashboard = raw["dashboard"]?.takeIf { it.isNotEmpty() } ?: return null
+        val activity = raw["activity"]?.takeIf { it.isNotEmpty() } ?: return null
         return SoundPlaybackSettingsBindings(sound, dashboard, activity)
     }
 
@@ -420,7 +470,7 @@ internal object SettingsDexResolvers {
 
     /** 機能: battery_health_info */
     fun resolveBatteryHealthInfo(context: Context): BatteryHealthInfoBindings? {
-        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "battery_health_info") { bridge ->
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, FEATURE_BATTERY_HEALTH_INFO) { bridge ->
             val available = bridge.findMethod {
                 searchPackages(BATTERY_INFO_PACKAGE)
                 matcher {
@@ -443,7 +493,7 @@ internal object SettingsDexResolvers {
                         }
                     }
                 }
-            }.singleOrNull()?.name ?: BATTERY_HEALTH_CONTROLLER_DEFAULT
+            }.singleOrNull()?.name ?: return@resolve null
 
             val fragment = bridge.findClass {
                 searchPackages(BATTERY_INFO_PACKAGE)
@@ -451,7 +501,7 @@ internal object SettingsDexResolvers {
                     usingStrings("SecBatteryInfoFragment")
                     methods { add { name = "onCreateOptionsMenu" } }
                 }
-            }.singleOrNull()?.name ?: BATTERY_FRAGMENT_DEFAULT
+            }.singleOrNull()?.name ?: return@resolve null
 
             mapOf(
                 "utils" to available.declaredClassName,
@@ -462,18 +512,22 @@ internal object SettingsDexResolvers {
             )
         } ?: return null
 
-        return BatteryHealthInfoBindings(
-            utilsClass = raw["utils"] ?: BATTERY_UTILS_DEFAULT,
-            availableMethod = raw["availableMethod"] ?: "isAvailableBatteryRegulatory",
-            healthControllerClass = raw["healthController"] ?: BATTERY_HEALTH_CONTROLLER_DEFAULT,
-            healthValuesMethod = raw["healthValuesMethod"] ?: "getBatteryRegulatoryValues",
-            fragmentClass = raw["fragment"] ?: BATTERY_FRAGMENT_DEFAULT,
-        )
+        return buildBatteryHealthInfoBindings(raw)
+    }
+
+    /** 未一致・欠損キーを既定値で補完せず検証して BatteryHealthInfoBindings を構築する。 */
+    internal fun buildBatteryHealthInfoBindings(raw: Map<String, String>): BatteryHealthInfoBindings? {
+        val utils = raw["utils"]?.takeIf { it.isNotEmpty() } ?: return null
+        val availableMethod = raw["availableMethod"]?.takeIf { it.isNotEmpty() } ?: return null
+        val healthController = raw["healthController"]?.takeIf { it.isNotEmpty() } ?: return null
+        val healthValuesMethod = raw["healthValuesMethod"]?.takeIf { it.isNotEmpty() } ?: return null
+        val fragment = raw["fragment"]?.takeIf { it.isNotEmpty() } ?: return null
+        return BatteryHealthInfoBindings(utils, availableMethod, healthController, healthValuesMethod, fragment)
     }
 
     /** 機能: running_services_fix */
     fun resolveRunningServices(context: Context): RunningServicesBindings? {
-        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "running_services_fix") { bridge ->
+        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, FEATURE_RUNNING_SERVICES_FIX) { bridge ->
             val processesView = bridge.findClass {
                 searchPackages("com.android.settings.applications")
                 matcher {
@@ -490,7 +544,7 @@ internal object SettingsDexResolvers {
                         }
                     }
                 }
-            }.singleOrNull()?.name ?: RUNNING_PROCESSES_VIEW_DEFAULT
+            }.singleOrNull()?.name ?: return@resolve null
 
             val runningServices = bridge.findClass {
                 searchPackages("com.android.settings.applications")
@@ -501,7 +555,7 @@ internal object SettingsDexResolvers {
                         add { name = "onResume" }
                     }
                 }
-            }.singleOrNull()?.name ?: RUNNING_SERVICES_DEFAULT
+            }.singleOrNull()?.name ?: return@resolve null
 
             val disableAppBar = bridge.findMethod {
                 searchPackages("com.samsung.android.settings.core")
@@ -510,23 +564,33 @@ internal object SettingsDexResolvers {
                     paramTypes("boolean")
                     returnType = "void"
                 }
-            }.singleOrNull()
+            }.singleOrNull() ?: return@resolve null
 
             mapOf(
                 "runningServices" to runningServices,
                 "processesView" to processesView,
                 "refreshUiMethod" to "refreshUi",
-                "baseActivity" to (disableAppBar?.declaredClassName ?: SEC_SETTINGS_BASE_ACTIVITY_DEFAULT),
-                "disableAppBarMethod" to (disableAppBar?.methodName ?: "disableExtendedAppBar"),
+                "baseActivity" to disableAppBar.declaredClassName,
+                "disableAppBarMethod" to disableAppBar.methodName,
             )
         } ?: return null
 
+        return buildRunningServicesBindings(raw)
+    }
+
+    /** 未一致・欠損キーを既定値で補完せず検証して RunningServicesBindings を構築する。 */
+    internal fun buildRunningServicesBindings(raw: Map<String, String>): RunningServicesBindings? {
+        val runningServices = raw["runningServices"]?.takeIf { it.isNotEmpty() } ?: return null
+        val processesView = raw["processesView"]?.takeIf { it.isNotEmpty() } ?: return null
+        val refreshUiMethod = raw["refreshUiMethod"]?.takeIf { it.isNotEmpty() } ?: return null
+        val baseActivity = raw["baseActivity"]?.takeIf { it.isNotEmpty() } ?: return null
+        val disableAppBarMethod = raw["disableAppBarMethod"]?.takeIf { it.isNotEmpty() } ?: return null
         return RunningServicesBindings(
-            runningServicesClass = raw["runningServices"] ?: RUNNING_SERVICES_DEFAULT,
-            runningProcessesViewClass = raw["processesView"] ?: RUNNING_PROCESSES_VIEW_DEFAULT,
-            refreshUiMethod = raw["refreshUiMethod"] ?: "refreshUi",
-            baseActivityClass = raw["baseActivity"] ?: SEC_SETTINGS_BASE_ACTIVITY_DEFAULT,
-            disableExtendedAppBarMethod = raw["disableAppBarMethod"] ?: "disableExtendedAppBar",
+            runningServicesClass = runningServices,
+            runningProcessesViewClass = processesView,
+            refreshUiMethod = refreshUiMethod,
+            baseActivityClass = baseActivity,
+            disableExtendedAppBarMethod = disableAppBarMethod,
         )
     }
 
