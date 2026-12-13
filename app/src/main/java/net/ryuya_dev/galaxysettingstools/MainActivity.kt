@@ -44,10 +44,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
+        if (isMaterialYouEnabled(this)) DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
+        bindMaterialYou(window.decorView)
         findViewById<android.view.View>(R.id.license_documents).setOnClickListener { LicenseDocuments.show(this) }
         val root = requireViewById<View>(R.id.settings_tools_root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->

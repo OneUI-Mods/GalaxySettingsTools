@@ -1,0 +1,26 @@
+<com.google.android.material.textfield.TextInputLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="12dp"
+    app:boxCornerRadiusTopStart="28dp"
+    app:boxCornerRadiusTopEnd="28dp"
+    app:boxCornerRadiusBottomStart="28dp"
+    app:boxCornerRadiusBottomEnd="28dp"
+    app:boxBackgroundColor="?attr/colorSurfaceContainerHigh"
+    app:startIconDrawable="@drawable/ic_catalog_search"
+    app:hintEnabled="false"
+    app:endIconMode="clear_text">
+    <com.google.android.material.textfield.TextInputEditText
+        android:id="@+id/license_search"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="56dp"
+        android:hint="@string/catalog_search"
+        android:saveEnabled="false"
+        android:inputType="text"
+        android:imeOptions="actionSearch"
+        android:maxLines="1" />
+</com.google.android.material.textfield.TextInputLayout>
