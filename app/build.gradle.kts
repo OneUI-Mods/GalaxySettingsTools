@@ -16,8 +16,8 @@ android {
         applicationId = "net.ryuya_dev.galaxysettingstools"
         minSdk = 35
         targetSdk = 37
-        versionCode = 84
-        versionName = "0.1.82"
+        versionCode = 85
+        versionName = "0.1.83"
         ndk {
             // Galaxy 実機は 64bit arm64-v8a 専用のため不要 ABI（libdexkit 等）を除外して APK を軽量化
             abiFilters += "arm64-v8a"
