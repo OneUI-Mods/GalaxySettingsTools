@@ -12,25 +12,31 @@ A Vector module that extends Samsung's Settings app.
 - **Developer animation scales**: Adjusts all three Developer options animation scales in `0.01` steps.
 - **Stock Apps list optimization**: Eliminates redundant work when applying filters in the stock **Apps** list, and also optimizes storage size calculation on Android 17+.
 - **Navigation, theme, and startup optimizations**: Speeds up gesture/button navigation bar switching (reusing existing notification views when System UI is enabled), coalesces hidden shade layouts and reuses the Edge panel handle during light/dark theme switches, and reduces Settings startup overhead.
-- **Crash protection & in-app reset**: Automatically pauses hooks if repeated host crashes occur right after startup. Background ANRs are excluded to prevent false positives, protection resets automatically on version changes, and you can manually clear it at any time via **Reset crash protection** in the app with live recovery on running hosts.
+- **Crash protection (CrashGuard)** automatically pauses hooks for a host that repeatedly crashes right after startup. It ignores background ANRs and resets automatically when the module or host is updated. Tap **Reset crash protection** in the app to immediately re-enable hooks on running hosts.
+- **Material 3** is used throughout the app. On supported devices, the in-app **Material You** switch instantly toggles between wallpaper-based Dynamic Color (on) and the default blue theme (off).
+- **The full-screen license viewer** lists the app and its open-source libraries together. Search by name, license, or ID and copy the full license text.
 
 ## Requirements
 
-Requires Android 15 (API 35) or later and Vector (or another libxposed API 102 manager).
+Requires Android 15 (API 35) or later and Vector (or another libxposed API 102 manager). The app uses `targetSdk 37`.
 
 - **Android 15 / One UI 7 & Android 16 / One UI 8**: Developer animation scale editor, stock Apps filter optimization, battery health details, and Running services memory/scroll fix.
 - **Android 17 / One UI 9 or later**: All of the above, plus storage calculation, app audio playback, navigation switching optimization, theme transition optimization, and Settings startup optimization.
 
+To account for differences between devices and firmware versions, the module uses DexKit to resolve hook targets dynamically for each feature and stores the results in a persistent cache. It enables only features for which it can verify the host app's classes, method parameter and return types, and field types.
+
 ## Setup
 
-Each feature verifies the host app's classes, method signatures, and field types before activating.
+Install or update the stable release through [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/GalaxySettingsTools/releases/latest).
 
 1. Enable this module for **Settings** in Vector and reload the Settings app.
 2. To enable notification reuse during navigation bar switching, also enable **System UI** and reload System UI once.
 3. To enable Edge panel theme transition optimization, also enable **One UI Home** and reload Home.
 
-When migrating from One UI Home Tweaks, update One UI Home Tweaks to 0.21.279 or later (0.21.288 or later if you previously used Edge panel optimization). Per-app audio playback states are stored by Android.
+When migrating from One UI Home Tweaks, update it to 0.21.279 or later to avoid overlapping Settings hooks. If you also use Edge panel optimization, use 0.21.288 or later. Per-app audio playback states are stored by Android.
 
 ## Build
 
 Point `GALAXY_SETTINGS_SIGNING_PROPERTIES` to a signing properties file outside the repository (or ignored by Git) and run `./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintRelease`.
+
+To reduce APK size, release builds use R8 code shrinking and resource shrinking, target only `arm64-v8a`, and include only Japanese, English, Korean, Simplified Chinese, and Traditional Chinese.
