@@ -1,16 +1,19 @@
 package net.ryuya_dev.galaxysettingstools
 
 import android.util.Log
-import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
-import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredMethod
+import dev.ryuya.xposedkit.AutoDeoptSession
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
+import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
+import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredMethod
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
-/** Project-local adapter for API 102's interceptor chain. */
+/** API 102 のフックチェーンをモジュール内の呼び出し形式に変換する。 */
 object ModernHook {
     @Volatile private var module: XposedModule? = null
+    @Volatile private var deoptSession: AutoDeoptSession? = null
     private fun registrationScope() = SystemUiHookScopes.bound()
     private val systemUiDeoptimized = ConcurrentHashMap.newKeySet<Executable>()
 
@@ -18,6 +21,26 @@ object ModernHook {
     fun attach(value: XposedModule) {
         check(value.apiVersion >= XposedInterface.API_102) { "Xposed API 102 is required" }
         module = value
+    }
+
+    internal fun beginDeoptSession(loader: ClassLoader, feature: String): AutoDeoptSession {
+        retireDeoptSession()
+        val currentModule = requireModule()
+        return AutoDeoptSession(
+            module = currentModule,
+            loader = loader,
+            moduleInfo = currentModule.moduleApplicationInfo,
+            moduleVersion = BuildConfig.VERSION_CODE,
+            feature = feature,
+            logTag = "GalaxySettingsTools",
+            onDiagnostic = { _, message -> log("AUTO_DEOPT $message") },
+            onError = { message, error -> log("AUTO_DEOPT_ERR $message: ${error.javaClass.simpleName}") },
+        ).also { deoptSession = it }
+    }
+
+    internal fun retireDeoptSession() {
+        deoptSession?.retire()
+        deoptSession = null
     }
 
     @JvmStatic fun apiVersion(): Int = requireModule().apiVersion
@@ -83,6 +106,7 @@ object ModernHook {
                 if (scope == null) around.run(chain)
                 else SystemUiHookScopes.dispatch(scope, { chain.proceed() }) { around.run(chain) }
             }
+        if (executable is Method) deoptSession?.record(executable)
         val registered = Handle { handle.unhook() }
         return scope?.track(registered) ?: registered
     }
@@ -117,11 +141,16 @@ object ModernHook {
 
     @JvmStatic
     fun deoptimize(executable: Executable): Boolean {
-        if (SystemUiHookScopes.bound() == null) return requireModule().deoptimize(executable)
+        val session = deoptSession
+        if (session == null && registrationScope() == null) return requireModule().deoptimize(executable)
         if (executable in systemUiDeoptimized) return true
-        return requireModule().deoptimize(executable).also {
-            if (it) systemUiDeoptimized.add(executable)
+        val success = if (session != null) {
+            session.deoptimizeSync(listOf(executable)) > 0
+        } else {
+            requireModule().deoptimize(executable)
         }
+        if (success) systemUiDeoptimized.add(executable)
+        return success
     }
 
     @JvmStatic

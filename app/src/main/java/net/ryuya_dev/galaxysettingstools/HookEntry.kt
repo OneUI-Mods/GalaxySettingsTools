@@ -136,12 +136,17 @@ class HookEntry : XposedModule() {
         val isLauncher = app.packageName == LAUNCHER
         val scope = SystemUiHookScope { log("AUXILIARY_RETIRE ${it.javaClass.simpleName}") }
         try {
+            val feature = if (isLauncher) "launcher" else "systemui"
+            val deoptSession = ModernHook.beginDeoptSession(loader, feature)
+            scope.onRetire { deoptSession.retire() }
             check(SystemUiHookScopes.bind(scope) {
                 if (isLauncher) EdgePanelNightModeHooks.install(app, loader)
                 else NavigationOverlayNotifications.install(app, loader)
             })
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
+            deoptSession.scheduleCallGraph(app)
         } catch (failure: Throwable) {
+            ModernHook.retireDeoptSession()
             scope.close()
             throw failure
         }
@@ -180,7 +185,9 @@ class HookEntry : XposedModule() {
             scope.onRetire(it.nightMode::close)
         }
         try {
-            // DexKit 解析はバックグラウンドワーカーで事前完了済みのため、ここではキャッシュ参照とフック登録のみ実行する。
+            val deoptSession = ModernHook.beginDeoptSession(loader, "settings")
+            scope.onRetire { deoptSession.retire() }
+            // フック先は準備済みのキャッシュから解決し、呼び出し元の解析は世代切り替え後に開始する。
             SystemUiHookScopes.bind(scope) {
                 editor.install(app, loader)
                 batteryHealth.install(app, loader)
@@ -195,10 +202,12 @@ class HookEntry : XposedModule() {
                 }
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
+            deoptSession.scheduleCallGraph(app)
             editor.reattachControllers(previous)
             extended?.sound?.reattach(previous)
             filter.reattach(previous)
         } catch (failure: Throwable) {
+            ModernHook.retireDeoptSession()
             scope.close()
             throw failure
         }
@@ -206,7 +215,7 @@ class HookEntry : XposedModule() {
         runtime = Runtime(loader, editor, filter, extended, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
-        // The manager's status does not need to start its provider during Settings' first frame.
+        // 設定アプリの初回描画中に管理アプリのプロバイダーを起動しないよう、状態通知を遅らせる。
         main.post {
             Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
@@ -235,6 +244,7 @@ class HookEntry : XposedModule() {
         if (wasBlocked || wasPreparing) {
             param.setSavedInstanceState(arrayOf(app, loader, emptyArray<Any>(), healthAt))
         }
+        ModernHook.retireDeoptSession()
         startGeneration.incrementAndGet()
         preparingLoader = null
         runtime = null
