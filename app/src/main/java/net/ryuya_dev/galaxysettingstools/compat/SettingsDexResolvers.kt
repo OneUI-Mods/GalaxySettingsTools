@@ -44,11 +44,15 @@ internal object SettingsDexResolvers {
         val listenerClass: String,
     )
 
-    /** ダークモード切替コントローラーの合成クラス解決結果。 */
-    data class StockNightModeBindings(
+    /** ダークモード切り替えのコールバックとそのフィールド。 */
+    data class StockNightModeCoreBindings(
         val callbackClass: String,
         val managerField: String,
         val modeField: String,
+    )
+
+    /** 高速連打時の選択を復元するクリックリスナーとそのフィールド。 */
+    data class StockNightModeRapidClickBindings(
         val clickLambdaClass: String,
         val clickedPrefField: String,
         val clickedValueField: String,
@@ -84,6 +88,7 @@ internal object SettingsDexResolvers {
     private const val FEATURE_STOCK_ACCOUNT_PROFILE = "stock_account_profile"
     private const val FEATURE_STOCK_NAVIGATION_MODE = "stock_navigation_mode"
     private const val FEATURE_STOCK_NIGHT_MODE = "stock_night_mode"
+    private const val FEATURE_STOCK_NIGHT_MODE_RAPID_CLICK = "stock_night_mode_rapid_click"
     private const val FEATURE_STOCK_CAMERA_CUTOUT = "stock_camera_cutout"
     private const val FEATURE_BATTERY_HEALTH_INFO = "battery_health_info"
     private const val FEATURE_RUNNING_SERVICES_FIX = "running_services_fix"
@@ -97,9 +102,9 @@ internal object SettingsDexResolvers {
         "com.samsung.android.settings.homepage.TopLevelSamsungAccountPreferenceController"
     private const val NAV_PREF_CLASS =
         "com.samsung.android.settings.navigationbar.NavigationBarGesturePreference"
-    private const val DARK_CONTROLLER_CLASS =
+    internal const val DARK_CONTROLLER_CLASS =
         "com.samsung.android.settings.display.controller.SecDarkModePreferenceController"
-    private const val HORIZONTAL_RADIO_CLASS =
+    internal const val HORIZONTAL_RADIO_CLASS =
         "com.samsung.android.settings.widget.SecHorizontalRadioPreference"
     private const val CAMERA_CUTOUT_CLASS =
         "com.samsung.android.settings.display.CameraCutoutFragment"
@@ -112,12 +117,13 @@ internal object SettingsDexResolvers {
         add(FEATURE_BATTERY_HEALTH_INFO)
         add(FEATURE_RUNNING_SERVICES_FIX)
         add(FEATURE_STOCK_APPS_FILTER)
+        add(FEATURE_STOCK_NIGHT_MODE)
+        add(FEATURE_STOCK_NIGHT_MODE_RAPID_CLICK)
         if (includeExtended) {
             add(FEATURE_SOUND_PLAYBACK_SETTINGS)
             add(FEATURE_SOUND_PLAYBACK_LIST)
             add(FEATURE_STOCK_ACCOUNT_PROFILE)
             add(FEATURE_STOCK_NAVIGATION_MODE)
-            add(FEATURE_STOCK_NIGHT_MODE)
             add(FEATURE_STOCK_CAMERA_CUTOUT)
         }
     }
@@ -139,12 +145,13 @@ internal object SettingsDexResolvers {
             if (FEATURE_BATTERY_HEALTH_INFO in missing) resolveBatteryHealthInfo(context)
             if (FEATURE_RUNNING_SERVICES_FIX in missing) resolveRunningServices(context)
             if (FEATURE_STOCK_APPS_FILTER in missing) resolveStockAppsFilter(context)
+            if (FEATURE_STOCK_NIGHT_MODE in missing) resolveStockNightModeCore(context)
+            if (FEATURE_STOCK_NIGHT_MODE_RAPID_CLICK in missing) resolveStockNightModeRapidClick(context)
             if (includeExtended) {
                 if (FEATURE_SOUND_PLAYBACK_SETTINGS in missing) resolveSoundPlaybackSettings(context)
                 if (FEATURE_SOUND_PLAYBACK_LIST in missing) resolveSoundPlaybackList(context)
                 if (FEATURE_STOCK_ACCOUNT_PROFILE in missing) resolveStockAccountProfile(context)
                 if (FEATURE_STOCK_NAVIGATION_MODE in missing) resolveStockNavigationMode(context)
-                if (FEATURE_STOCK_NIGHT_MODE in missing) resolveStockNightMode(context)
                 if (FEATURE_STOCK_CAMERA_CUTOUT in missing) resolveStockCameraCutout(context)
             }
         }
@@ -358,9 +365,11 @@ internal object SettingsDexResolvers {
         return StockNavigationModeBindings(listener)
     }
 
-    /** 機能: stock_night_mode */
-    fun resolveStockNightMode(context: Context): StockNightModeBindings? {
-        val raw = DexFeatureCache.resolve(context, context.applicationInfo.sourceDir, "stock_night_mode") { bridge ->
+    /** クリックリスナーが一致しない機種でも本体の解決結果を保持する。 */
+    fun resolveStockNightModeCore(context: Context): StockNightModeCoreBindings? {
+        val raw = DexFeatureCache.resolve(
+            context, context.applicationInfo.sourceDir, FEATURE_STOCK_NIGHT_MODE,
+        ) { bridge ->
             val callback = bridge.findClass {
                 searchPackages("com.samsung.android.settings.display.controller")
                 matcher {
@@ -387,6 +396,25 @@ internal object SettingsDexResolvers {
                 it.typeName == "int" && !it.name.startsWith("\$r8\$")
             }?.name ?: return@resolve null
 
+            mapOf(
+                "callback" to callback.name,
+                "managerField" to managerField,
+                "modeField" to modeField,
+            )
+        } ?: return null
+
+        return StockNightModeCoreBindings(
+            callbackClass = raw["callback"] ?: return null,
+            managerField = raw["managerField"] ?: return null,
+            modeField = raw["modeField"] ?: return null,
+        )
+    }
+
+    /** 高速連打の補助フック用の合成クラスを本体と別に解決する。 */
+    fun resolveStockNightModeRapidClick(context: Context): StockNightModeRapidClickBindings? {
+        val raw = DexFeatureCache.resolve(
+            context, context.applicationInfo.sourceDir, FEATURE_STOCK_NIGHT_MODE_RAPID_CLICK,
+        ) { bridge ->
             val clickLambda = bridge.findClass {
                 searchPackages("com.samsung.android.settings.widget")
                 matcher {
@@ -414,19 +442,13 @@ internal object SettingsDexResolvers {
             }?.name ?: return@resolve null
 
             mapOf(
-                "callback" to callback.name,
-                "managerField" to managerField,
-                "modeField" to modeField,
                 "clickLambda" to clickLambda.name,
                 "clickedPrefField" to clickedPrefField,
                 "clickedValueField" to clickedValueField,
             )
         } ?: return null
 
-        return StockNightModeBindings(
-            callbackClass = raw["callback"] ?: return null,
-            managerField = raw["managerField"] ?: return null,
-            modeField = raw["modeField"] ?: return null,
+        return StockNightModeRapidClickBindings(
             clickLambdaClass = raw["clickLambda"] ?: return null,
             clickedPrefField = raw["clickedPrefField"] ?: return null,
             clickedValueField = raw["clickedValueField"] ?: return null,

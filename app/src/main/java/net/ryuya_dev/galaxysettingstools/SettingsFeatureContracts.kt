@@ -1,8 +1,10 @@
 package net.ryuya_dev.galaxysettingstools
 
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers.DARK_CONTROLLER_CLASS
+import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers.HORIZONTAL_RADIO_CLASS
 import java.lang.reflect.Modifier
 
-/** Stock Settings declarations consumed by each optional optimization. */
+/** 各最適化で使用する標準設定アプリのクラスとメンバーの宣言を検証する。 */
 internal object SettingsFeatureContracts {
     private data class Owner(val name: String, val members: List<String>)
 
@@ -132,39 +134,38 @@ internal object SettingsFeatureContracts {
         return listenerName
     }
 
-    fun nightMode(
+    fun nightModeCore(
         loader: ClassLoader,
-        resolvedCallbackClass: String? = null,
-        resolvedManagerField: String = "val\$uiModeManager",
-        resolvedModeField: String = "val\$value",
-        resolvedClickClass: String? = null,
-        resolvedPrefField: String = "f\$0",
-        resolvedValueField: String = "f\$1",
-    ) {
-        val callbackName = resolvedCallbackClass?.takeIf { it.isNotEmpty() }
-            ?: "com.samsung.android.settings.display.controller.SecDarkModePreferenceController\$1"
-        val clickName = resolvedClickClass?.takeIf { it.isNotEmpty() }
-            ?: "com.samsung.android.settings.widget.SecHorizontalRadioPreference\$\$ExternalSyntheticLambda2"
-        verify(loader,
-            owner("com.samsung.android.settings.display.controller.SecDarkModePreferenceController",
-                "getSelectedValue()Ljava/lang/String;",
-                "isDarkModeScheduled()Z",
-            ),
-            owner(callbackName,
-                "run()V",
-                "$resolvedManagerField:Landroid/app/UiModeManager;",
-                "$resolvedModeField:I",
-            ),
-            owner("com.samsung.android.settings.widget.SecHorizontalRadioPreference",
-                "mCurrentValue:Landroidx/lifecycle/MutableLiveData;",
-            ),
-            owner(clickName,
-                "onClick(Landroid/view/View;)V",
-                "$resolvedPrefField:Lcom/samsung/android/settings/widget/SecHorizontalRadioPreference;",
-                "$resolvedValueField:Ljava/lang/String;",
-            ),
-        )
-    }
+        callbackName: String,
+        resolvedManagerField: String,
+        resolvedModeField: String,
+    ) = verify(loader,
+        owner(callbackName,
+            "run()V",
+            "$resolvedManagerField:Landroid/app/UiModeManager;",
+            "$resolvedModeField:I",
+        ),
+    )
+
+    fun nightModeRapidClick(
+        loader: ClassLoader,
+        clickName: String,
+        resolvedPrefField: String,
+        resolvedValueField: String,
+    ) = verify(loader,
+        owner(DARK_CONTROLLER_CLASS,
+            "getSelectedValue()Ljava/lang/String;",
+            "isDarkModeScheduled()Z",
+        ),
+        owner(HORIZONTAL_RADIO_CLASS,
+            "mCurrentValue:Landroidx/lifecycle/MutableLiveData;",
+        ),
+        owner(clickName,
+            "onClick(Landroid/view/View;)V",
+            "$resolvedPrefField:Lcom/samsung/android/settings/widget/SecHorizontalRadioPreference;",
+            "$resolvedValueField:Ljava/lang/String;",
+        ),
+    )
 
     fun cameraCutout(loader: ClassLoader, resolvedTaskClass: String? = null): String {
         val taskName = resolvedTaskClass?.takeIf { it.isNotEmpty() }

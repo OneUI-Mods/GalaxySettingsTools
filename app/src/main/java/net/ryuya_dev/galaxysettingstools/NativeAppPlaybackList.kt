@@ -20,12 +20,14 @@ import android.widget.CompoundButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import dev.ryuya.xposedkit.snapshotKeys
+import dev.ryuya.xposedkit.snapshotPairs
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 
-/** Add audio controls to the real Settings Apps fragment in the private SubSettings activity. */
+/** 専用の SubSettings 内で標準のアプリ一覧に音声再生の設定を追加する。 */
 internal class NativeAppPlaybackList(
     private val app: Application,
     private val matches: (Activity?) -> Boolean,
@@ -196,7 +198,7 @@ internal class NativeAppPlaybackList(
         }
 
         modes.onStateChanged = {
-            headerRows.forEach { (rowView, adapterObj) ->
+            headerRows.snapshotPairs().forEach { (rowView, adapterObj) ->
                 if (rowView.isAttachedToWindow) renderEnableAllHeader(rowView, adapterObj)
             }
         }
@@ -268,7 +270,7 @@ internal class NativeAppPlaybackList(
             if (!marked(target)) return@after
             val hostAdapter = apps.get(target) ?: return@after
             showPref.setBoolean(hostAdapter, false)
-            // This screen exposes name and date sorting, without the storage-size sort.
+            // この画面では名前順と日付順のみを提供し、ストレージ使用量順は除外する。
             skipStorageSizes(hostAdapter)
             adapters[hostAdapter] = Unit
             val existingApps = collectApps(hostAdapter)
@@ -282,7 +284,7 @@ internal class NativeAppPlaybackList(
             if (!markedAdapter(targetAdapter)) return@after
             val allApps = collectApps(targetAdapter)
             if (allApps.isNotEmpty()) modes.preload(allApps)
-            headerRows.forEach { (rowView, adapterObj) ->
+            headerRows.snapshotPairs().forEach { (rowView, adapterObj) ->
                 if (adapterObj === targetAdapter && rowView.isAttachedToWindow) {
                     renderEnableAllHeader(rowView, targetAdapter)
                 }
@@ -376,7 +378,7 @@ internal class NativeAppPlaybackList(
         }
         listOf(getTitle, getFragments, tabsView, create, createView, createHolder, bindHolder, rebuildComplete,
             bindSwitch, setPrefVisible, rowClick, updateMenu, menuClick, dialogView, confirm).forEach(ModernHook::deoptimize)
-        // These callers can inline the small view/title methods on the stock firmware.
+        // 標準ファームウェアではビューやタイトルを扱う短いメソッドが呼び出し元にインライン化される場合がある。
         listOf(
             screen.method("onPrepareOptionsMenu", Menu::class.java),
         ).forEach(ModernHook::deoptimize)
@@ -399,7 +401,7 @@ internal class NativeAppPlaybackList(
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityResumed(activity: Activity) {
                 if (matches(activity)) {
-                    val allApps = adapters.keys.flatMap(::collectApps)
+                    val allApps = adapters.snapshotKeys().flatMap(::collectApps)
                     modes.refresh(allApps)
                 }
             }
@@ -413,9 +415,9 @@ internal class NativeAppPlaybackList(
     }
 
     fun readyForHotReload(): Boolean =
-        modes.readyForHotReload() && adapters.keys.none { isDialogShowing?.invoke(it) == true }
+        modes.readyForHotReload() && adapters.snapshotKeys().none { isDialogShowing?.invoke(it) == true }
 
-    fun liveState(): List<WeakReference<Any>> = adapters.keys.map(::WeakReference)
+    fun liveState(): List<WeakReference<Any>> = adapters.snapshotKeys().map(::WeakReference)
 
     fun reattach(value: Any?) {
         if (value != null) resumeAdapter?.invoke(value)

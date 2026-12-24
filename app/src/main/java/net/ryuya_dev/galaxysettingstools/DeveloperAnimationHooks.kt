@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredField
@@ -43,7 +44,7 @@ class DeveloperAnimationHooks {
     fun readyForHotReload(): Boolean = dialog?.showing() != true
 
     fun liveControllers(): Array<WeakReference<Any?>> =
-        bindings.values.mapNotNull { it?.controller }.filter { it.get() != null }.toTypedArray()
+        bindings.snapshotValues().mapNotNull { it?.controller }.filter { it.get() != null }.toTypedArray()
 
     fun reattachControllers(controllers: Array<*>) {
         for (reference in controllers) {
@@ -236,7 +237,7 @@ class DeveloperAnimationHooks {
             enabled = selected
             if (!enabled) closeDialog()
             if (changed || recovering) {
-                bindings.values.toList().forEach { binding ->
+                bindings.snapshotValues().forEach { binding ->
                     if (enabled) binding?.summary() else binding?.refresh()
                 }
                 HostStatus.report(host, if (enabled) "ACTIVE" else "OFF", "Developer animation scale editor")

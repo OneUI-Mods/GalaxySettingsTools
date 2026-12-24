@@ -189,6 +189,7 @@ class HookEntry : XposedModule() {
         val filter = StockAppsFilterHooks()
         val batteryHealth = BatteryHealthInfoHooks()
         val runningServices = RunningServicesHooks()
+        val nightMode = StockNightModeHooks()
         val extended = if (Build.VERSION.SDK_INT >= 37) ExtendedSettingsHooks() else null
         scope.onRetire(editor::close)
         scope.onRetire(batteryHealth::close)
@@ -198,10 +199,8 @@ class HookEntry : XposedModule() {
             scope.onRetire(it.sound::close)
         }
         scope.onRetire(filter::close)
-        extended?.let {
-            scope.onRetire(it.navigation::close)
-            scope.onRetire(it.nightMode::close)
-        }
+        extended?.let { scope.onRetire(it.navigation::close) }
+        scope.onRetire(nightMode::close)
         try {
             val deoptSession = ModernHook.beginDeoptSession(loader, "settings")
             scope.onRetire { deoptSession.retire() }
@@ -215,9 +214,9 @@ class HookEntry : XposedModule() {
                 filter.install(app, loader, optimizeStorage = extended != null)
                 if (extended != null) {
                     StockCameraCutoutHooks.install(app, loader)
-                    extended.navigation.install(app, loader, extended.nightMode)
-                    extended.nightMode.install(app, loader)
+                    extended.navigation.install(app, loader, nightMode)
                 }
+                nightMode.install(app, loader)
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             deoptSession.scheduleCallGraph(app)
@@ -230,7 +229,7 @@ class HookEntry : XposedModule() {
             throw failure
         }
         val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
-        runtime = Runtime(loader, editor, filter, extended, healthAt)
+        runtime = Runtime(loader, editor, filter, nightMode, extended, healthAt)
         host = app
         if (guard != null) main.postDelayed(guard::healthy, healthDelay)
         // 設定アプリの初回描画中に管理アプリのプロバイダーを起動しないよう、状態通知を遅らせる。
@@ -252,7 +251,8 @@ class HookEntry : XposedModule() {
         val wasPreparing = settings == null && other == null && blockedLoader == null && preparingLoader != null
         val healthAt = if (wasBlocked || wasPreparing) -1L else settings?.healthAt ?: other?.healthAt ?: 0L
         if (settings != null && (!settings.editor.readyForHotReload() || !settings.filter.readyForHotReload() ||
-                settings.extended?.readyForHotReload() == false)) return@run false
+                !settings.nightMode.readyForHotReload() || settings.extended?.readyForHotReload() == false)
+        ) return@run false
         if (!wasBlocked && !wasPreparing && !SystemUiHookScopes.tryRetire {
                 val views = settings?.let {
                     (it.editor.liveControllers().asList() + it.extended?.sound?.liveState().orEmpty() + it.filter.liveState()).toTypedArray()
@@ -398,6 +398,7 @@ class HookEntry : XposedModule() {
         val loader: ClassLoader,
         val editor: DeveloperAnimationHooks,
         val filter: StockAppsFilterHooks,
+        val nightMode: StockNightModeHooks,
         val extended: ExtendedSettingsHooks?,
         val healthAt: Long,
     )
@@ -406,10 +407,9 @@ class HookEntry : XposedModule() {
         val startup = StockSettingsStartupHooks()
         val sound = SoundPlaybackSettingsHook()
         val navigation = StockNavigationModeHooks()
-        val nightMode = StockNightModeHooks()
 
         fun readyForHotReload(): Boolean = startup.readyForHotReload() && sound.readyForHotReload() &&
-            navigation.readyForHotReload() && nightMode.readyForHotReload()
+            navigation.readyForHotReload()
     }
 
     private data class AuxiliaryRuntime(val loader: ClassLoader, val healthAt: Long)

@@ -8,6 +8,9 @@ import android.os.Looper
 import android.os.Process
 import android.widget.CompoundButton
 import android.widget.Toast
+import dev.ryuya.xposedkit.snapshotKeys
+import dev.ryuya.xposedkit.snapshotPairs
+import dev.ryuya.xposedkit.snapshotValues
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
@@ -62,7 +65,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
                     if (key !in writing) modes[key] = mode
                 }
                 preloadedOverrides = true
-                rows.forEach { (button, row) -> render(button, row, animate = false) }
+                rows.snapshotPairs().forEach { (button, row) -> render(button, row, animate = false) }
                 onStateChanged?.invoke()
             }
         }
@@ -90,7 +93,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
                     if (key !in writing) modes[key] = mode
                 }
                 if (overrides != null) preloadedOverrides = true
-                rows.forEach { (button, row) -> render(button, row, animate = false) }
+                rows.snapshotPairs().forEach { (button, row) -> render(button, row, animate = false) }
                 onStateChanged?.invoke()
             }
         }
@@ -123,7 +126,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
         if (closed) return
         refreshEpoch++
         val epoch = refreshEpoch
-        val attachedRows = rows.values.distinctBy(Row::key)
+        val attachedRows = rows.snapshotValues().distinctBy(Row::key)
         val targets = buildList {
             addAll(infos)
             attachedRows.forEach { add(it.info) }
@@ -149,7 +152,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
                 refreshed.forEach { (key, mode) ->
                     if (key !in writing) modes[key] = mode
                 }
-                rows.forEach { (button, row) -> render(button, row, animate = false) }
+                rows.snapshotPairs().forEach { (button, row) -> render(button, row, animate = false) }
                 onStateChanged?.invoke()
             }
         }
@@ -171,7 +174,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
         if (closed || bulkWriting) return
         val targets = infos.distinctBy { AppPlaybackPolicy.Key(it.packageName, it.uid) }
         bulkWriting = true
-        rows.forEach { (button, row) -> render(button, row, animate = false) }
+        rows.snapshotPairs().forEach { (button, row) -> render(button, row, animate = false) }
         onStateChanged?.invoke()
 
         val epoch = refreshEpoch
@@ -204,7 +207,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
                 if (epoch == refreshEpoch) {
                     updated.forEach { (key, mode) -> if (key !in writing) modes[key] = mode }
                 }
-                rows.forEach { (button, row) -> render(button, row, animate = true) }
+                rows.snapshotPairs().forEach { (button, row) -> render(button, row, animate = true) }
                 onStateChanged?.invoke()
                 onComplete(AppPlaybackPolicy.BulkEnableResult(enabledCount, failedCount, alreadyAllowedCount))
             }
@@ -242,7 +245,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
 
     private fun change(button: CompoundButton, row: Row, checked: Boolean) {
         if (closed || bulkWriting || rows[button] !== row || !writing.add(row.key)) return
-        rows.forEach { (view, item) -> if (item.key == row.key) render(view, item, animate = true) }
+        rows.snapshotPairs().forEach { (view, item) -> if (item.key == row.key) render(view, item, animate = true) }
         val requested = if (checked) AppOpsManager.MODE_ALLOWED else AppOpsManager.MODE_IGNORED
         worker.execute {
             val actual = runCatching { ops.set(row.info, requested) }
@@ -254,7 +257,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
                 if (closed) return@post
                 writing.remove(row.key)
                 modes[row.key] = actual
-                rows.forEach { (view, item) -> if (item.key == row.key) render(view, item, animate = true) }
+                rows.snapshotPairs().forEach { (view, item) -> if (item.key == row.key) render(view, item, animate = true) }
                 onStateChanged?.invoke()
                 if (actual != requested && button.isAttachedToWindow) {
                     Toast.makeText(button.context, row.strings.getText(R.string.app_playback_failed), Toast.LENGTH_SHORT).show()
@@ -268,7 +271,7 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
     fun close() {
         closed = true
         onStateChanged = null
-        rows.keys.forEach { it.setOnCheckedChangeListener(null) }
+        rows.snapshotKeys().forEach { it.setOnCheckedChangeListener(null) }
         rows.clear()
         modes.clear()
         main.removeCallbacksAndMessages(null)

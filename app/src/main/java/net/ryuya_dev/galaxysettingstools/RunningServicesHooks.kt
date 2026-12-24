@@ -18,6 +18,7 @@ import android.widget.AbsListView
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
+import dev.ryuya.xposedkit.snapshotPairs
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -629,7 +630,7 @@ internal class RunningServicesHooks {
             runCatching { app?.contentResolver?.unregisterContentObserver(obs) }
         }
         observer = null
-        sessions.entries.toList().also { sessions.clear() }.forEach { (listView, session) ->
+        sessions.snapshotPairs().also { sessions.clear() }.forEach { (listView, session) ->
             runCatching { detachScrollSession(listView, session) }
         }
         hooks.toList().also { hooks.clear() }.forEach { runCatching { it.unhook() } }

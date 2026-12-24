@@ -11,11 +11,13 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.view.ViewGroup
+import dev.ryuya.xposedkit.snapshotKeys
+import dev.ryuya.xposedkit.snapshotPairs
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.util.WeakHashMap
 
-/** Keep stock list semantics while making storage reads and slow-sort feedback demand driven. */
+/** 標準の一覧動作を保ち、ストレージ使用量の取得と並べ替え中の表示を必要なときだけ行う。 */
 internal class StockAppsStorage(
     loader: ClassLoader,
     private val screen: Class<*>,
@@ -100,7 +102,7 @@ internal class StockAppsStorage(
                 if (entries != null) {
                     val waiting = runCatching { waitForSizes(sizeScan, target, entries) }.getOrElse {
                         HookEntry.log("STOCK_APPS_SIZE native fallback: ${it.javaClass.simpleName}")
-                        updates.keys.toList().forEach { adapter -> finish(adapter, restore = true) }
+                        updates.snapshotKeys().forEach { adapter -> finish(adapter, restore = true) }
                         sizeScan.close()
                         scan = null
                         updateStorage(target, true, startScan = true)
@@ -231,7 +233,7 @@ internal class StockAppsStorage(
 
     fun readyForHotReload(): Boolean = updates.isEmpty()
 
-    fun liveState(): List<Any> = originalRequests.keys.map { arrayOf(STATE_KEY, WeakReference(it)) }
+    fun liveState(): List<Any> = originalRequests.snapshotKeys().map { arrayOf(STATE_KEY, WeakReference(it)) }
 
     fun reattach(previous: Array<*>) {
         for (entry in previous) {
@@ -242,9 +244,9 @@ internal class StockAppsStorage(
     }
 
     fun close() {
-        updates.keys.toList().forEach { finish(it, restore = true) }
+        updates.snapshotKeys().forEach { finish(it, restore = true) }
         scan?.close()
-        originalRequests.forEach { (target, requested) -> requests.setRequested(target, requested) }
+        originalRequests.snapshotPairs().forEach { (target, requested) -> requests.setRequested(target, requested) }
         originalRequests.clear()
     }
 

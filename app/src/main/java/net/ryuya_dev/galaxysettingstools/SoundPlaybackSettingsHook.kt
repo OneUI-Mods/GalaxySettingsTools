@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
+import dev.ryuya.xposedkit.snapshotKeys
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredMethod
@@ -161,7 +163,7 @@ internal class SoundPlaybackSettingsHook {
 
     fun readyForHotReload(): Boolean = playback?.readyForHotReload() != false
 
-    fun liveState(): List<Any> = containers.keys.map(::WeakReference) + playback?.liveState().orEmpty()
+    fun liveState(): List<Any> = containers.snapshotKeys().map(::WeakReference) + playback?.liveState().orEmpty()
 
     fun reattach(state: Array<*>) {
         for (entry in state) when (entry) {
@@ -214,7 +216,7 @@ internal class SoundPlaybackSettingsHook {
         playback?.close()
         playback = null
         buildPlayback = null
-        for (ref in containers.values) {
+        for (ref in containers.snapshotValues()) {
             runCatching { ref.get()?.let { remove?.invoke(it) } }
                 .onFailure { HookEntry.log("APP_PLAYBACK_RETIRE ${it.javaClass.simpleName}") }
         }

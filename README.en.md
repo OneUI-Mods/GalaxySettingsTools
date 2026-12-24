@@ -20,8 +20,8 @@ A Vector module that extends Samsung's Settings app.
 
 Requires Android 15 (API 35) or later and Vector (or another libxposed API 102 manager). The app uses `targetSdk 37`.
 
-- **Android 15 / One UI 7 & Android 16 / One UI 8**: Developer animation scale editor, stock Apps filter optimization, battery health details, and Running services memory/scroll fix.
-- **Android 17 / One UI 9 or later**: All of the above, plus storage calculation, app audio playback, navigation switching optimization, theme transition optimization, and Settings startup optimization.
+- **Android 15 / One UI 7 and Android 16 / One UI 8 (including 8.5)** support the developer animation scale editor, stock Apps filter optimization, battery health details, and Running services memory and scrolling fixes. Settings applies manual light and dark mode changes in the background.
+- **Android 17 / One UI 9 or later** also supports storage calculation, per-app audio playback, faster navigation switching, theme transition optimizations in System UI and One UI Home, and faster Settings startup.
 
 To account for differences between devices and firmware versions, the module uses DexKit to resolve hook targets dynamically for each feature and stores the results in a persistent cache. It enables only features for which it can verify the host app's classes, method parameter and return types, and field types.
 

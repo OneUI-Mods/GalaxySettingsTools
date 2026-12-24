@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Trace
+import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import net.ryuya_dev.galaxysettingstools.compat.compatibleDeclaredField
@@ -18,7 +19,7 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Future
 
-/** Lets Settings render while its stock account profile query and image decode run off-main. */
+/** アカウント情報の取得と画像のデコードをバックグラウンドで実行し、設定画面の描画を妨げないようにする。 */
 internal class StockSettingsAccountProfileHooks(private val main: Handler) {
     private val sessions = WeakHashMap<Any, Session>()
     private var applying: ApplyingProfile? = null
@@ -26,7 +27,7 @@ internal class StockSettingsAccountProfileHooks(private val main: Handler) {
 
     fun close() {
         closed = true
-        sessions.values.forEach { it.task?.cancel(false) }
+        sessions.snapshotValues().forEach { it.task?.cancel(false) }
         sessions.clear()
     }
 
