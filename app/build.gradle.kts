@@ -16,8 +16,8 @@ android {
         applicationId = "net.ryuya_dev.galaxysettingstools"
         minSdk = 35
         targetSdk = 37
-        versionCode = 87
-        versionName = "0.1.85"
+        versionCode = 88
+        versionName = "0.1.86"
         ndk {
             // Galaxy 実機は 64bit arm64-v8a 専用のため不要 ABI（libdexkit 等）を除外して APK を軽量化
             abiFilters += "arm64-v8a"
@@ -83,7 +83,7 @@ android {
 
 dependencies {
     implementation("com.google.android.material:material:1.14.0")
-    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.1.0")
+    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.0")
     implementation("org.luckypray:dexkit:2.3.0")
     compileOnly("io.github.libxposed:api:102.0.0")
     testImplementation("junit:junit:4.13.2")

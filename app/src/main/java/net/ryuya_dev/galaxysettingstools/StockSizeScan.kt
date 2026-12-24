@@ -12,14 +12,16 @@ import android.os.SystemClock
 import android.os.UserHandle
 import android.util.SparseArray
 import java.lang.reflect.Field
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReferenceArray
 
-/** Query only the current filter's native entries and publish through the stock result receiver. */
+/** 現在のフィルターに該当するアプリだけを測定し、設定アプリ標準の受信処理へ結果を渡す。 */
 @Suppress("DEPRECATION")
 internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
     private val stateField = adapter.field("mState")
@@ -39,6 +41,7 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
         .apply { isAccessible = true }
     private val userId = UserHandle::class.java.getMethod("getIdentifier")
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var closed = false
     private val workers = ThreadPoolExecutor(
         CONCURRENCY, CONCURRENCY, 1L, TimeUnit.SECONDS, LinkedBlockingQueue(),
     ) { action ->
@@ -74,6 +77,11 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
         onPartial: (Job) -> Unit,
         onComplete: (Job) -> Unit,
     ): Job {
+        val job = Job()
+        if (closed || workers.isShutdown) {
+            job.cancelled.set(true)
+            return job
+        }
         val inventory = requireNotNull(stateField.get(adapter))
         val apps = requireNotNull(entries.get(inventory)) as SparseArray<*>
         val manager = stats.get(inventory) as StorageStatsManager
@@ -81,14 +89,13 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
         val expected = minOf(CONCURRENCY, candidates.size)
         val left = AtomicInteger(expected)
         val next = AtomicInteger()
-        val job = Job()
         val started = SystemClock.elapsedRealtime()
         val results = AtomicReferenceArray<StorageStats>(candidates.size)
         val published = BooleanArray(candidates.size)
         fun publishResolved(): Int = synchronized(apps) {
             var count = 0
             for ((index, item) in candidates.withIndex()) {
-                if (job.cancelled.get()) break
+                if (closed || job.cancelled.get()) break
                 if (published[index]) continue
                 val result = results.get(index) ?: continue
                 val saved = runCatching {
@@ -109,10 +116,23 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
             }
             count
         }
+
+        fun publishPartialIfPending() {
+            if (!closed && !job.cancelled.get() && left.get() > 0 && !workers.isShutdown) {
+                executeSafely(workers, { closed }) {
+                    if (left.get() > 0 && publishResolved() > 0 && !closed && !job.cancelled.get()) {
+                        main.post {
+                            if (!closed && !job.cancelled.get() && left.get() > 0) onPartial(job)
+                        }
+                    }
+                }
+            }
+        }
+
         repeat(expected) {
-            workers.execute {
+            val submitted = executeSafely(workers, { closed }) {
                 try {
-                    while (!job.cancelled.get()) {
+                    while (!closed && !job.cancelled.get()) {
                         val index = next.getAndIncrement()
                         if (index >= candidates.size) break
                         val app = candidates[index].info
@@ -123,42 +143,52 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
                     }
                 } finally {
                     val remaining = left.decrementAndGet()
-                    if (!job.cancelled.get()) {
+                    if (!closed && !job.cancelled.get()) {
                         if (remaining == 0) {
                             publishResolved()
-                            if (!job.cancelled.get()) {
+                            if (!closed && !job.cancelled.get()) {
                                 val saved = synchronized(apps) { published.count { it } }
                                 HookEntry.log("STOCK_APPS_SIZE selected=${candidates.size} saved=$saved elapsed=${SystemClock.elapsedRealtime() - started}ms")
-                                main.post { if (!job.cancelled.get()) onComplete(job) }
+                                main.post { if (!closed && !job.cancelled.get()) onComplete(job) }
                             }
-                        } else {
-                            // All unstarted packages have been claimed. Give the last query time
-                            // to finish before publishing and sorting the already measured rows.
-                            main.postDelayed({
-                                if (!job.cancelled.get() && left.get() > 0) workers.execute {
-                                    if (left.get() > 0 && publishResolved() > 0) {
-                                        main.post { if (!job.cancelled.get() && left.get() > 0) onPartial(job) }
-                                    }
-                                }
-                            }, PARTIAL_RESULT_DELAY_MS)
+                        } else if (!closed && !workers.isShutdown) {
+                            // 最後の測定が終わるのを少し待ち、未完了なら測定済みの項目だけを反映する。
+                            main.postDelayed({ publishPartialIfPending() }, PARTIAL_RESULT_DELAY_MS)
                         }
                     }
                 }
+            }
+            if (!submitted) {
+                job.cancelled.set(true)
+                left.decrementAndGet()
             }
         }
         return job
     }
 
     fun close() {
+        closed = true
         main.removeCallbacksAndMessages(null)
         workers.shutdownNow()
+        main.removeCallbacksAndMessages(null)
     }
 
     private fun Class<*>.field(name: String): Field = getDeclaredField(name).apply { isAccessible = true }
 
-    private companion object {
-        // More concurrent reads did not shorten the longest StorageStats call on the supported Galaxy.
-        const val CONCURRENCY = 2
-        const val PARTIAL_RESULT_DELAY_MS = 350L
+    internal companion object {
+        // 対象の Galaxy では並列数を増やしても最も遅い StorageStats の取得時間は短縮されない。
+        private const val CONCURRENCY = 2
+        private const val PARTIAL_RESULT_DELAY_MS = 350L
+
+        /** 停止状態の確認後にシャットダウンと競合しても、投入できなかったことを呼び出し元に返す。 */
+        internal fun executeSafely(executor: ExecutorService, isClosed: () -> Boolean, task: () -> Unit): Boolean {
+            if (isClosed() || executor.isShutdown) return false
+            return try {
+                executor.execute(task)
+                true
+            } catch (_: RejectedExecutionException) {
+                false
+            }
+        }
     }
 }

@@ -2,11 +2,42 @@ package net.ryuya_dev.galaxysettingstools
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 実行中のサービス画面のスクロール不具合動的判定ポリシーを検証する単体テスト。 */
 class RunningServicesScrollPolicyTest {
+    private interface OffsetListener {
+        fun onOffsetChanged(appBar: Any, offset: Int)
+    }
+
+    @Test
+    fun appBarProxyForwardsOffsetsAndCanBeRemovedByIdentity() {
+        val listenerClass = OffsetListener::class.java
+        val loader = requireNotNull(listenerClass.classLoader)
+        val offsets = mutableListOf<Int>()
+        val proxy = RunningServicesHooks.createAppBarOffsetProxy(loader, listenerClass) {
+            offsets.add(it)
+        } as OffsetListener
+        val other = RunningServicesHooks.createAppBarOffsetProxy(loader, listenerClass) {} as OffsetListener
+
+        assertTrue(proxy.equals(proxy))
+        assertFalse(proxy.equals(other))
+        assertFalse(proxy.equals(null))
+        assertEquals(System.identityHashCode(proxy), proxy.hashCode())
+        assertEquals("RunningServicesAppBarOffsetListener", proxy.toString())
+
+        val listeners = ArrayList<OffsetListener>()
+        listeners.add(other)
+        listeners.add(proxy)
+        proxy.onOffsetChanged(Any(), -48)
+        proxy.onOffsetChanged(Any(), 0)
+        assertTrue(listeners.remove(proxy))
+        assertSame(other, listeners.single())
+        assertEquals(listOf(-48, 0), offsets)
+    }
+
     @Test
     fun leavesHealthyOneUi8Untouched() {
         // One UI 8 相当: ナビバー分の余白がすでに親コンテナ側にあり、AppBar 折りたたみ後は画面内に収まる

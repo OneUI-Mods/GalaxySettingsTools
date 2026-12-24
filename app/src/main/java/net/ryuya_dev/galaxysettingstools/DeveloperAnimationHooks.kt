@@ -25,7 +25,7 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmStatic
 import kotlin.math.abs
 
-/** Adds precise scale editing through the native Settings controllers. */
+/** 設定アプリの標準コントローラーを通じてアニメーション倍率を細かく調整する。 */
 class DeveloperAnimationHooks {
     private val bindings: MutableMap<Any?, DeveloperAnimationHooks.Binding?> =
         WeakHashMap<Any?, DeveloperAnimationHooks.Binding?>()
@@ -40,7 +40,7 @@ class DeveloperAnimationHooks {
     private var activityCallbacks: ActivityLifecycleCallbacks? = null
     private var resolvedUpdateMethods: List<String> = UPDATE?.filterNotNull().orEmpty()
 
-    fun readyForHotReload(): Boolean = !failed && dialog?.showing() != true
+    fun readyForHotReload(): Boolean = dialog?.showing() != true
 
     fun liveControllers(): Array<WeakReference<Any?>> =
         bindings.values.mapNotNull { it?.controller }.filter { it.get() != null }.toTypedArray()
@@ -59,15 +59,27 @@ class DeveloperAnimationHooks {
 
     fun close() {
         failed = true
+        enabled = false
+        waitingForConfig = false
         closeDialog()
+        releaseListeners()
+        hooks.toList().also { hooks.clear() }.forEach { hook -> runCatching { hook?.unhook() } }
+        context = null
+    }
+
+    private fun releaseListeners() {
         main.removeCallbacksAndMessages(null)
         configObserver?.let { observer ->
+            configObserver = null
             runCatching { context?.contentResolver?.unregisterContentObserver(observer) }
                 .onFailure { HookEntry.log("ANIMATION_EDITOR_RETIRE $it") }
         }
-        activityCallbacks?.let { (context as Application).unregisterActivityLifecycleCallbacks(it) }
+        activityCallbacks?.let { callbacks ->
+            activityCallbacks = null
+            runCatching { (context as? Application)?.unregisterActivityLifecycleCallbacks(callbacks) }
+                .onFailure { HookEntry.log("ANIMATION_EDITOR_RETIRE $it") }
+        }
         bindings.clear()
-        hooks.clear()
     }
 
     fun install(context: Application, loader: ClassLoader?): Boolean {
@@ -121,6 +133,7 @@ class DeveloperAnimationHooks {
                                     val item = selected.get(owner) ?: return
                                     if (DeveloperAnimationHooks.KEYS!![index] != access.key.invoke(item)) return
                                     if (configObserver == null) startConfig(context)
+                                    if (failed) return
                                     val binding = bindings[item]?.takeIf { it.controller.get() === owner }
                                         ?: Binding(item, owner, index, manager, read, changed, update, access)
                                             .also { bindings[item] = it }
@@ -197,9 +210,9 @@ class DeveloperAnimationHooks {
     }
 
     private fun closeDialog() {
-        if (dialog == null) return
-        dialog!!.dismiss()
+        val current = dialog ?: return
         dialog = null
+        runCatching { current.dismiss() }.onFailure { HookEntry.log("ANIMATION_EDITOR_RETIRE $it") }
     }
 
     private fun readConfig() {
@@ -208,8 +221,7 @@ class DeveloperAnimationHooks {
         val selected = try {
             ConfigProvider.animationEnabled(host)
         } catch (error: Exception) {
-            // The provider can disappear during an APK update. Keep the installed hooks and
-            // retry on the next configuration notification or return to Settings.
+            // APK 更新中にプロバイダーが一時的に消えた場合はフックを維持し、設定変更通知か画面復帰時に再試行する。
             enabled = false
             waitingForConfig = true
             closeDialog()
@@ -237,9 +249,10 @@ class DeveloperAnimationHooks {
     private fun fail(error: Exception) {
         failed = true
         enabled = false
+        waitingForConfig = false
         closeDialog()
-        for (hook in hooks) hook!!.unhook()
-        hooks.clear()
+        releaseListeners()
+        hooks.toList().also { hooks.clear() }.forEach { hook -> runCatching { hook?.unhook() } }
         val cause = error.cause ?: error
         HostStatus.report(
             context,

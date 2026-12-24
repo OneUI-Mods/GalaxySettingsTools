@@ -9,6 +9,10 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
+import dev.ryuya.xposedkit.CancelHandle
+import dev.ryuya.xposedkit.PendingOldHooks
+import dev.ryuya.xposedkit.ProcessGuards
+import dev.ryuya.xposedkit.UnlockGate
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
@@ -23,6 +27,8 @@ class HookEntry : XposedModule() {
     private val main = Handler(Looper.getMainLooper())
     private val startGeneration = AtomicLong(0L)
     private var startHook: ModernHook.Handle? = null
+    private var unlockHandle: CancelHandle? = null
+    private val pendingOldHooks = PendingOldHooks { log("OLD_HOOK_UNHOOK ${it.javaClass.simpleName}") }
     private var host: Application? = null
     private var preparingLoader: ClassLoader? = null
     private var blockedLoader: ClassLoader? = null
@@ -42,8 +48,13 @@ class HookEntry : XposedModule() {
 
     override fun onPackageReady(param: PackageReadyParam) {
         val process = Application.getProcessName()
-        if (param.packageName != process || !canAttach(process) || startHook != null || host != null
-        ) return
+        val eligible = ProcessGuards.isEligibleAppProcess(
+            packageName = param.packageName,
+            processName = process,
+            isFirstPackage = param.isFirstPackage,
+            requireMainProcess = true,
+        )
+        if (!eligible || !canAttach(process) || startHook != null || host != null) return
         val appClass = applicationClass(process) ?: return
         val loader = param.classLoader
         val create = runCatching {
@@ -59,11 +70,19 @@ class HookEntry : XposedModule() {
                 startHook?.unhook()
                 startHook = null
                 host = app
-                HostStartupGate.whenUnlocked(app) {
-                    prepareAndStartHost(app, loader, process)
-                }
+                startHostWhenUnlocked(app, loader, process)
             }
         })
+    }
+
+    private fun startHostWhenUnlocked(app: Application, loader: ClassLoader, process: String) {
+        // ロック解除待ちも準備中として扱い、リロード時に次の世代へローダーを引き継ぐ。
+        preparingLoader = loader
+        unlockHandle?.cancel()
+        unlockHandle = UnlockGate.whenUnlocked(app) {
+            unlockHandle = null
+            prepareAndStartHost(app, loader, process)
+        }
     }
 
     /**
@@ -72,7 +91,6 @@ class HookEntry : XposedModule() {
      */
     private fun prepareAndStartHost(app: Application, loader: ClassLoader, process: String) {
         val generation = startGeneration.incrementAndGet()
-        preparingLoader = loader
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             runCatching {
@@ -132,7 +150,7 @@ class HookEntry : XposedModule() {
     }
 
     private fun installAuxiliary(app: Application, loader: ClassLoader, guard: CrashGuard?, healthDelay: Long) {
-        check(HostStartupGate.unlocked(app))
+        check(UnlockGate.isUnlocked(app))
         val isLauncher = app.packageName == LAUNCHER
         val scope = SystemUiHookScope { log("AUXILIARY_RETIRE ${it.javaClass.simpleName}") }
         try {
@@ -165,7 +183,7 @@ class HookEntry : XposedModule() {
     }
 
     private fun installSettings(app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long) {
-        check(app.packageName == SETTINGS && HostStartupGate.unlocked(app))
+        check(app.packageName == SETTINGS && UnlockGate.isUnlocked(app))
         val scope = SystemUiHookScope { log("SETTINGS_RETIRE ${it.javaClass.simpleName}") }
         val editor = DeveloperAnimationHooks()
         val filter = StockAppsFilterHooks()
@@ -244,6 +262,8 @@ class HookEntry : XposedModule() {
         if (wasBlocked || wasPreparing) {
             param.setSavedInstanceState(arrayOf(app, loader, emptyArray<Any>(), healthAt))
         }
+        unlockHandle?.cancel()
+        unlockHandle = null
         ModernHook.retireDeoptSession()
         startGeneration.incrementAndGet()
         preparingLoader = null
@@ -258,6 +278,7 @@ class HookEntry : XposedModule() {
     override fun onHotReloaded(param: HotReloadedParam) {
         onModuleLoaded(param)
         if (!canAttach(param.processName)) return
+        pendingOldHooks.track(param.oldHookHandles)
         val previous = param.savedInstanceState as Array<*>
         val app = previous[0] as Application
         val loader = previous[1] as ClassLoader
@@ -265,10 +286,10 @@ class HookEntry : XposedModule() {
         val healthAt = previous[3] as Long
         check(MainThreadReload.run(main) {
             host = app
-            param.oldHookHandles.forEach { it.unhook() }
+            pendingOldHooks.unhookAll()
             if (healthAt < 0L) {
-                // 旧バージョンでブロック中・準備中だった場合はバックグラウンドで再判定＋キャッシュ準備を行う。
-                prepareAndStartHost(app, loader, param.processName)
+                // ブロック中・準備中のホストはロック解除を確認してから再判定する。
+                startHostWhenUnlocked(app, loader, param.processName)
             } else if (isHostDexPrepared(app)) {
                 val guard = if (healthAt > 0) CrashGuard.resume(app) else null
                 installHost(app, loader, guard, views, (healthAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
@@ -393,8 +414,10 @@ class HookEntry : XposedModule() {
 
     private data class AuxiliaryRuntime(val loader: ClassLoader, val healthAt: Long)
 
-    private fun canAttach(process: String): Boolean = supportsPlatform() &&
-        (process == SETTINGS || Build.VERSION.SDK_INT >= 37) && applicationClass(process) != null
+    private fun canAttach(process: String): Boolean =
+        !ProcessGuards.isIsolatedProcess() && !ProcessGuards.isSystemProcess(process) &&
+            supportsPlatform() && (process == SETTINGS || Build.VERSION.SDK_INT >= 37) &&
+            applicationClass(process) != null
 
     private fun applicationClass(process: String): String? = when (process) {
         SETTINGS -> "com.android.settings.SettingsApplication"

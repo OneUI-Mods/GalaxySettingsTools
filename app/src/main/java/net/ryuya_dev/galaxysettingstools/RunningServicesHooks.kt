@@ -18,8 +18,10 @@ import android.widget.AbsListView
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
@@ -45,6 +47,14 @@ internal class RunningServicesHooks {
         var disabledExtendedAppBar: Boolean = false,
         var lastAppBarOffset: Int = 0,
         var appBarOffsetListenerAttached: Boolean = false,
+        var appBarRef: WeakReference<Any>? = null,
+        var appBarOffsetListener: Any? = null,
+        var removeAppBarOffsetListener: Method? = null,
+        var windowInsetsListener: View.OnApplyWindowInsetsListener? = null,
+        var layoutChangeListener: View.OnLayoutChangeListener? = null,
+        var scrollListener: AbsListView.OnScrollListener? = null,
+        var previousScrollListener: AbsListView.OnScrollListener? = null,
+        var pendingEvaluate: Runnable? = null,
     )
 
     private val sessions = WeakHashMap<ListView, ScrollSession>()
@@ -173,16 +183,17 @@ internal class RunningServicesHooks {
         }
 
         val onDestroyView = findMethodInHierarchy(fragmentClass, "onDestroyView")
-        if (onDestroyView != null && baseActivityClass != null && disableAppBarMethod != null) {
+        if (onDestroyView != null) {
             hooks += ModernHook.hookMethod(onDestroyView, object : ModernHook.Callback() {
                 override fun beforeHookedMethod(param: ModernHook.Param) {
                     val fragment = param.thisObject ?: return
                     if (!fragmentClass.isInstance(fragment)) return
                     runCatching {
-                        val processesView = processesViewField?.get(fragment) as? ViewGroup
-                        val listView = processesView?.let { findListView(it) }
-                        val session = listView?.let { sessions.remove(it) }
-                        if (session?.disabledExtendedAppBar == true) {
+                        val processesView = processesViewField?.get(fragment) as? ViewGroup ?: return@runCatching
+                        val listView = findListView(processesView) ?: return@runCatching
+                        val session = sessions.remove(listView) ?: return@runCatching
+                        detachScrollSession(listView, session)
+                        if (session.disabledExtendedAppBar && baseActivityClass != null && disableAppBarMethod != null) {
                             val activity = getActivityMethod?.invoke(fragment) as? Activity ?: return@runCatching
                             if (baseActivityClass.isInstance(activity)) {
                                 disableAppBarMethod.invoke(activity, false)
@@ -216,67 +227,90 @@ internal class RunningServicesHooks {
             ScrollSession(originalPaddingBottom = listView.paddingBottom)
         }
 
+        // セッションに保存したリスナーから画面や WeakHashMap のキーを強参照しない。
+        val processesViewRef = WeakReference(processesView)
+        val listViewRef = WeakReference(listView)
+        val activityRef = WeakReference(hostActivity)
+        val appBarRef = WeakReference(appBar)
+        fun evaluate(insets: WindowInsets? = null) {
+            if (!enabled) return
+            val currentList = listViewRef.get() ?: return
+            if (sessions[currentList] !== session) return
+            evaluateAndApplyScrollFix(
+                processesView = processesViewRef.get() ?: return,
+                listView = currentList,
+                hostActivity = activityRef.get(),
+                appBar = appBarRef.get(),
+                disableAppBarMethod = disableAppBarMethod,
+                session = session,
+                explicitInsets = insets,
+            )
+        }
+
         if (appBar != null && !session.appBarOffsetListenerAttached) {
-            session.appBarOffsetListenerAttached = attachAppBarOffsetObserver(appBar, session) {
-                if (enabled) evaluateAndApplyScrollFix(processesView, listView, hostActivity, appBar, disableAppBarMethod, session)
-            }
+            attachAppBarOffsetObserver(appBar, session) { evaluate() }
         }
 
         if (listView.getTag(TAG_SCROLL_WIRED) != true) {
             listView.setTag(TAG_SCROLL_WIRED, true)
-            listView.setOnApplyWindowInsetsListener { view, insets ->
-                if (enabled) {
-                    evaluateAndApplyScrollFix(
-                        processesView = processesView,
-                        listView = view as ListView,
-                        hostActivity = hostActivity,
-                        appBar = appBar,
-                        disableAppBarMethod = disableAppBarMethod,
-                        session = session,
-                        explicitInsets = insets,
-                    )
-                }
+            val insetsListener = View.OnApplyWindowInsetsListener { _, insets ->
+                evaluate(insets)
                 insets
             }
-            listView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                if (enabled) {
-                    evaluateAndApplyScrollFix(
-                        processesView = processesView,
-                        listView = view as ListView,
-                        hostActivity = hostActivity,
-                        appBar = appBar,
-                        disableAppBarMethod = disableAppBarMethod,
-                        session = session,
-                    )
-                }
-            }
-            installScrollDetectorListener(listView) {
-                if (enabled) {
-                    evaluateAndApplyScrollFix(
-                        processesView = processesView,
-                        listView = listView,
-                        hostActivity = hostActivity,
-                        appBar = appBar,
-                        disableAppBarMethod = disableAppBarMethod,
-                        session = session,
-                    )
-                }
-            }
+            session.windowInsetsListener = insetsListener
+            listView.setOnApplyWindowInsetsListener(insetsListener)
+            val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> evaluate() }
+            session.layoutChangeListener = layoutListener
+            listView.addOnLayoutChangeListener(layoutListener)
+            installScrollDetectorListener(listView, session) { evaluate() }
         }
 
         listView.requestApplyInsets()
-        listView.post {
-            if (enabled) {
-                evaluateAndApplyScrollFix(
-                    processesView = processesView,
-                    listView = listView,
-                    hostActivity = hostActivity,
-                    appBar = appBar,
-                    disableAppBarMethod = disableAppBarMethod,
-                    session = session,
-                )
+        session.pendingEvaluate?.let { listView.removeCallbacks(it) }
+        val runnable = object : Runnable {
+            override fun run() {
+                if (session.pendingEvaluate !== this) return
+                session.pendingEvaluate = null
+                evaluate()
             }
         }
+        session.pendingEvaluate = runnable
+        if (!listView.post(runnable)) session.pendingEvaluate = null
+    }
+
+    private fun detachScrollSession(listView: ListView, session: ScrollSession) {
+        session.pendingEvaluate?.let { listView.removeCallbacks(it) }
+        session.pendingEvaluate = null
+
+        val appBar = session.appBarRef?.get()
+        val proxy = session.appBarOffsetListener
+        val removeMethod = session.removeAppBarOffsetListener
+        session.appBarRef = null
+        session.appBarOffsetListener = null
+        session.removeAppBarOffsetListener = null
+        session.appBarOffsetListenerAttached = false
+        if (appBar != null && proxy != null && removeMethod != null) {
+            runCatching { removeMethod.invoke(appBar, proxy) }
+        }
+
+        session.layoutChangeListener?.let { listener ->
+            session.layoutChangeListener = null
+            runCatching { listView.removeOnLayoutChangeListener(listener) }
+        }
+        if (session.windowInsetsListener != null) {
+            session.windowInsetsListener = null
+            runCatching { listView.setOnApplyWindowInsetsListener(null) }
+        }
+        session.scrollListener?.let { installed ->
+            val previous = session.previousScrollListener
+            session.scrollListener = null
+            session.previousScrollListener = null
+            runCatching {
+                val current = findFieldInHierarchy(AbsListView::class.java, "mOnScrollListener")?.get(listView)
+                if (current === installed) listView.setOnScrollListener(previous)
+            }
+        }
+        if (listView.getTag(TAG_SCROLL_WIRED) == true) listView.setTag(TAG_SCROLL_WIRED, null)
     }
 
     private fun evaluateAndApplyScrollFix(
@@ -375,35 +409,40 @@ internal class RunningServicesHooks {
         appBar: Any,
         session: ScrollSession,
         onOffsetChanged: () -> Unit,
-    ): Boolean = runCatching {
-        val loader = appBar.javaClass.classLoader ?: return@runCatching false
-        val listenerClass = loader.loadClass("com.google.android.material.appbar.AppBarLayout\$OnOffsetChangedListener")
-        val addListener = findMethodInHierarchy(appBar.javaClass, "addOnOffsetChangedListener", listenerClass)
-            ?: return@runCatching false
-        val proxy = java.lang.reflect.Proxy.newProxyInstance(
-            loader,
-            arrayOf(listenerClass),
-        ) { _, method, args ->
-            if (method.name == "onOffsetChanged" && args != null && args.size >= 2) {
-                val offset = args[1] as? Int ?: 0
+    ) {
+        runCatching {
+            val loader = appBar.javaClass.classLoader ?: return
+            val listenerClass = loader.loadClass("com.google.android.material.appbar.AppBarLayout\$OnOffsetChangedListener")
+            val addListener = findMethodInHierarchy(appBar.javaClass, "addOnOffsetChangedListener", listenerClass)
+                ?: return
+            val removeListener = findMethodInHierarchy(appBar.javaClass, "removeOnOffsetChangedListener", listenerClass)
+                ?: findMethodInHierarchy(
+                    appBar.javaClass,
+                    "removeOnOffsetChangedListener",
+                    loader.loadClass("com.google.android.material.appbar.AppBarLayout\$BaseOnOffsetChangedListener"),
+                ) ?: return
+            val proxy = createAppBarOffsetProxy(loader, listenerClass) { offset ->
                 if (session.lastAppBarOffset != offset) {
                     session.lastAppBarOffset = offset
                     onOffsetChanged()
                 }
             }
-            null
+            addListener.invoke(appBar, proxy)
+            session.appBarRef = WeakReference(appBar)
+            session.appBarOffsetListener = proxy
+            session.removeAppBarOffsetListener = removeListener
+            session.appBarOffsetListenerAttached = true
         }
-        addListener.invoke(appBar, proxy)
-        true
-    }.getOrDefault(false)
+    }
 
     /** 既存の OnScrollListener を壊さずにスクロールイベントをラップする。 */
-    private fun installScrollDetectorListener(listView: ListView, onScrolled: () -> Unit) {
+    private fun installScrollDetectorListener(listView: ListView, session: ScrollSession, onScrolled: () -> Unit) {
+        // 既存のリスナーを取得できない場合は復元もできないため、差し替えを行わない。
+        val field = findFieldInHierarchy(AbsListView::class.java, "mOnScrollListener") ?: return
         val existing = runCatching {
-            findFieldInHierarchy(AbsListView::class.java, "mOnScrollListener")
-                ?.get(listView) as? AbsListView.OnScrollListener
-        }.getOrNull()
-        listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            field.get(listView) as? AbsListView.OnScrollListener
+        }.getOrElse { return }
+        val listener = object : AbsListView.OnScrollListener {
             override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
                 existing?.onScrollStateChanged(view, scrollState)
                 if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
@@ -422,7 +461,10 @@ internal class RunningServicesHooks {
                     onScrolled()
                 }
             }
-        })
+        }
+        session.previousScrollListener = existing
+        session.scrollListener = listener
+        listView.setOnScrollListener(listener)
     }
 
     private fun findListView(processesView: ViewGroup): ListView? =
@@ -570,6 +612,7 @@ internal class RunningServicesHooks {
     private fun registerObserver(hostApp: Application) {
         val contentObserver = object : ContentObserver(main) {
             override fun onChange(selfChange: Boolean) {
+                if (observer !== this) return
                 enabled = ConfigProvider.runningServicesFixEnabled(hostApp)
             }
         }
@@ -580,13 +623,16 @@ internal class RunningServicesHooks {
     }
 
     fun close() {
+        enabled = false
+        main.removeCallbacksAndMessages(null)
         observer?.let { obs ->
             runCatching { app?.contentResolver?.unregisterContentObserver(obs) }
         }
         observer = null
-        sessions.clear()
-        hooks.forEach { runCatching { it.unhook() } }
-        hooks.clear()
+        sessions.entries.toList().also { sessions.clear() }.forEach { (listView, session) ->
+            runCatching { detachScrollSession(listView, session) }
+        }
+        hooks.toList().also { hooks.clear() }.forEach { runCatching { it.unhook() } }
         app = null
     }
 
@@ -603,6 +649,24 @@ internal class RunningServicesHooks {
             "com.android.settings.applications.RunningProcessesView"
         private const val DEFAULT_BASE_ACTIVITY_CLASS =
             "com.samsung.android.settings.core.SecSettingsBaseActivity"
+
+        /** AppBarLayout がリスナーの重複確認や削除に使う等価判定は参照の同一性で行う。 */
+        internal fun createAppBarOffsetProxy(
+            loader: ClassLoader,
+            listenerClass: Class<*>,
+            onOffsetChanged: (Int) -> Unit,
+        ): Any = Proxy.newProxyInstance(loader, arrayOf(listenerClass)) { proxy, method, args ->
+            when (method.name) {
+                "equals" -> proxy === args?.getOrNull(0)
+                "hashCode" -> System.identityHashCode(proxy)
+                "toString" -> "RunningServicesAppBarOffsetListener"
+                "onOffsetChanged" -> {
+                    if (args != null && args.size >= 2) onOffsetChanged(args[1] as? Int ?: 0)
+                    null
+                }
+                else -> null
+            }
+        }
 
         /** 自アプリからの初回遷移かつ開発者向けオプション有効時のみ RunningServices へ直接転送する。 */
         internal fun shouldRedirectToRunningServices(
