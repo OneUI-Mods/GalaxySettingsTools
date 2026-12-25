@@ -9,7 +9,7 @@ import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
 
-/** PLAY_AUDIO belongs to the exact (package, UID) supplied by the stock Apps list. */
+/** 純正アプリ一覧が示すパッケージ名と UID の組に対してのみ音声再生を操作する。 */
 internal class AppPlaybackOps(private val context: Context) {
     private val manager = requireNotNull(context.getSystemService(AppOpsManager::class.java))
     private val users = requireNotNull(context.getSystemService(UserManager::class.java))
@@ -25,9 +25,28 @@ internal class AppPlaybackOps(private val context: Context) {
         AppOpsManager::class.java.getMethod("getPackagesForOps", Array<String>::class.java)
     }.getOrNull()
 
-    fun read(info: ApplicationInfo): Int {
+    private class PackageMethods(type: Class<*>) {
+        val name = type.getMethod("getPackageName")
+        val uid = type.getMethod("getUid")
+        val ops = type.getMethod("getOps")
+    }
+
+    private class EntryMethods(type: Class<*>) {
+        val op = type.getMethod("getOpStr")
+        val mode = type.getMethod("getMode")
+    }
+
+    // 一括読取は一覧の直列ワーカーからのみ実行される。
+    private val packageMethods = HashMap<Class<*>, PackageMethods>()
+    private val entryMethods = HashMap<Class<*>, EntryMethods>()
+
+    fun read(info: ApplicationInfo): Int = read(info.packageName, info.uid)
+
+    fun read(key: AppPlaybackPolicy.Key): Int = read(key.packageName, key.uid)
+
+    private fun read(packageName: String, uid: Int): Int {
         if (Build.VERSION.SDK_INT < 36) throw UnsupportedOperationException("App playback operations require API 36")
-        return manager.checkOpRawNoThrow(OP, info.uid, info.packageName, null)
+        return manager.checkOpRawNoThrow(OP, uid, packageName, null)
     }
 
     /**
@@ -42,16 +61,16 @@ internal class AppPlaybackOps(private val context: Context) {
             val result = LinkedHashMap<AppPlaybackPolicy.Key, Int>(packages.size)
             for (pkgOps in packages) {
                 if (pkgOps == null) continue
-                val pkgClass = pkgOps.javaClass
-                val packageName = pkgClass.getMethod("getPackageName").invoke(pkgOps) as? String ?: continue
-                val uid = pkgClass.getMethod("getUid").invoke(pkgOps) as? Int ?: continue
-                val opsList = pkgClass.getMethod("getOps").invoke(pkgOps) as? List<*> ?: continue
+                val methods = packageMethods.getOrPut(pkgOps.javaClass) { PackageMethods(pkgOps.javaClass) }
+                val packageName = methods.name.invoke(pkgOps) as? String ?: continue
+                val uid = methods.uid.invoke(pkgOps) as? Int ?: continue
+                val opsList = methods.ops.invoke(pkgOps) as? List<*> ?: continue
                 for (opEntry in opsList) {
                     if (opEntry == null) continue
-                    val entryClass = opEntry.javaClass
-                    val opStr = entryClass.getMethod("getOpStr").invoke(opEntry) as? String
+                    val entry = entryMethods.getOrPut(opEntry.javaClass) { EntryMethods(opEntry.javaClass) }
+                    val opStr = entry.op.invoke(opEntry) as? String
                     if (opStr == OP) {
-                        val mode = entryClass.getMethod("getMode").invoke(opEntry) as? Int ?: continue
+                        val mode = entry.mode.invoke(opEntry) as? Int ?: continue
                         result[AppPlaybackPolicy.Key(packageName, uid)] = mode
                         break
                     }
@@ -62,17 +81,17 @@ internal class AppPlaybackOps(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun set(info: ApplicationInfo, mode: Int): Int {
+    fun set(key: AppPlaybackPolicy.Key, mode: Int): Int {
         require(mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_IGNORED)
-        val user = UserHandle.getUserHandleForUid(info.uid)
+        val user = UserHandle.getUserHandleForUid(key.uid)
         val profileContext = if (user == currentUser) context else {
             check(user in users.userProfiles && users.isUserUnlocked(user) && !users.isQuietModeEnabled(user))
             (createContextAsUser.invoke(context, user, 0) as Context).also {
                 check(it.getSystemService(UserManager::class.java)?.isManagedProfile == true)
             }
         }
-        val current = profileContext.packageManager.getApplicationInfo(info.packageName, 0)
-        check(current.uid == info.uid)
+        val current = profileContext.packageManager.getApplicationInfo(key.packageName, 0)
+        check(current.uid == key.uid)
         if (read(current) != mode) setMode.invoke(manager, OP, current.uid, current.packageName, mode)
         return read(current)
     }

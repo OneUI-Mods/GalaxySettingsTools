@@ -35,13 +35,48 @@ class CrashGuardTest {
         thirdAttempt()
         val pending = CrashGuardStorage.read(file)
         assertEquals(3, pending.strikes)
-        assertTrue(pending.disabled)
+        assertFalse(pending.disabled)
 
         val fourth = enter(4_000L)
         assertTrue(fourth.blocked())
         fourth.healthy()
         assertTrue(enter(5_000L, StartupPolicy.Exit.INTENTIONAL).blocked())
-        assertEquals(pending, CrashGuardStorage.read(file))
+        assertEquals(pending.copy(disabled = true), CrashGuardStorage.read(file))
+    }
+
+    @Test
+    fun thirdAttemptExcludesIntentionalExitAndBackgroundAnrBeforeBlocking() {
+        for (exit in listOf(
+            StartupPolicy.Exit.INTENTIONAL,
+            StartupPolicy.classifyExit(StartupPolicy.REASON_ANR, 230, null),
+            StartupPolicy.classifyExit(StartupPolicy.REASON_ANR, 125, "bg anr: Broadcast"),
+        )) {
+            thirdAttempt()
+            val next = enter(4_000L, exit)
+            assertFalse(next.blocked())
+            val saved = CrashGuardStorage.read(file)
+            assertFalse(saved.disabled)
+            assertEquals(1, saved.strikes)
+            assertEquals(4_000L, saved.windowStartAtMs)
+            next.healthy()
+        }
+    }
+
+    @Test
+    fun unknownExitConfirmsStopAndLateHealthCannotUndoIt() {
+        val stale = thirdAttempt()
+        assertTrue(enter(4_000L, StartupPolicy.Exit.UNKNOWN).blocked())
+        stale.healthy()
+        assertTrue(CrashGuardStorage.read(file).disabled)
+        assertTrue(enter(5_000L, StartupPolicy.Exit.INTENTIONAL).blocked())
+    }
+
+    @Test
+    fun legacyBlockSurvivesIntentionalExitUntilReset() {
+        val legacy = healthyState.copy(strikes = 3, disabled = true, lastAttemptAtMs = 1_000L)
+        assertTrue(CrashGuardStorage.write(file, legacy))
+        assertTrue(enter(2_000L, StartupPolicy.Exit.INTENTIONAL).blocked())
+        assertFalse(enter(3_000L, resetEpoch = 11L).blocked())
     }
 
     @Test
@@ -109,5 +144,38 @@ class CrashGuardTest {
         val current = CrashGuardStorage.read(file)
         assertEquals(11L, current.resetEpoch)
         assertEquals(1, current.strikes)
+    }
+
+    @Test
+    fun observerRecheckAndDuplicateNotificationsRecordOnlyOneAttempt() {
+        thirdAttempt()
+        val blocked = enter(4_000L)
+        val reset = GuardReset(blocked.resetEpoch)
+        var calls = 0
+        fun resetTo(epoch: Long) = reset.applyOnce(epoch) {
+            calls++
+            enter(5_000L, resetEpoch = epoch)
+        }
+        resetTo(0L)
+        resetTo(blocked.resetEpoch)
+        assertEquals(0, calls)
+        assertFalse(resetTo(11L)!!.blocked())
+        resetTo(11L)
+        resetTo(12L)
+        assertEquals(1, calls)
+        assertEquals(1, CrashGuardStorage.read(file).strikes)
+    }
+
+    @Test
+    fun failedResetCanRetryAndReentryIsIgnored() {
+        val reset = GuardReset(10L)
+        val failed = runCatching {
+            reset.applyOnce<Boolean>(11L) {
+                assertEquals(null, reset.applyOnce(11L) { true })
+                throw java.io.IOException()
+            }
+        }
+        assertTrue(failed.exceptionOrNull() is java.io.IOException)
+        assertEquals(true, reset.applyOnce(11L) { true })
     }
 }

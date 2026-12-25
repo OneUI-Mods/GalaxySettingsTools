@@ -45,10 +45,11 @@ internal class StockAppsStorage(
     private val content = loading.type.field("mContentView")
     private val display = loading.type.getDeclaredMethod(
         "handleLoadingContainer", Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-    )
-    private val showEmpty = loading.type.getDeclaredMethod("showEmpty")
-    private val itemCount = adapter.getDeclaredMethod("getItemCount")
+    ).apply { isAccessible = true }
+    private val showEmpty = loading.type.getDeclaredMethod("showEmpty").apply { isAccessible = true }
+    private val itemCount = adapter.getDeclaredMethod("getItemCount").apply { isAccessible = true }
     private val rebuild = adapter.getDeclaredMethod("rebuild").apply { isAccessible = true }
+    private val updateLoading = adapter.getDeclaredMethod("updateLoading").apply { isAccessible = true }
     private val callbacks = requests.sessionType.field("mCallbacks")
     private val originalRequests = WeakHashMap<Any, Boolean>()
     private val updates = mutableMapOf<Any, Update>()
@@ -61,7 +62,6 @@ internal class StockAppsStorage(
         val resume = adapter.getDeclaredMethod("resume", Int::class.javaPrimitiveType)
         val pause = requests.sessionType.getDeclaredMethod("onPause")
         val rebuilt = adapter.getDeclaredMethod("onRebuildComplete", ArrayList::class.java)
-        val updateLoading = adapter.getDeclaredMethod("updateLoading")
         ModernHook.aroundMethod(create) { chain ->
             val result = chain.proceed()
             val host = chain.thisObject
@@ -101,11 +101,7 @@ internal class StockAppsStorage(
                 val entries = chain.args[0] as? List<*>
                 if (entries != null) {
                     val waiting = runCatching { waitForSizes(sizeScan, target, entries) }.getOrElse {
-                        HookEntry.log("STOCK_APPS_SIZE native fallback: ${it.javaClass.simpleName}")
-                        updates.snapshotKeys().forEach { adapter -> finish(adapter, restore = true) }
-                        sizeScan.close()
-                        scan = null
-                        updateStorage(target, true, startScan = true)
+                        fallback(target, it)
                         false
                     }
                     if (waiting) return@aroundMethod null
@@ -121,7 +117,7 @@ internal class StockAppsStorage(
     }
 
     fun onUserSelection(target: Any) {
-        if (!isStockApps(target) || !resumed.getBoolean(target)) return
+        if (scan == null || !isStockApps(target) || !resumed.getBoolean(target)) return
         val loading = finish(target, restore = false)
         begin(target, loading)
     }
@@ -157,8 +153,29 @@ internal class StockAppsStorage(
                     rebuild.invoke(target)
                 }
             },
+            onFailure = { if (updates[target] === update) fallback(target, it) },
         )
+        if (update.job?.cancelled?.get() == true) {
+            fallback(target, IllegalStateException("容量集計の開始失敗"))
+            return false
+        }
         return true
+    }
+
+    /** 一覧ごとに後始末を分離し、復元中の失敗で他の一覧の集計が止まらないようにする。 */
+    private fun fallback(target: Any, error: Throwable) {
+        val previous = scan
+        scan = null
+        runCatching { previous?.close() }
+        for (item in updates.snapshotKeys().toMutableSet().apply { add(target) }) {
+            runCatching { finish(item, restore = true) }
+            runCatching {
+                if (resumed.getBoolean(item) && lastSort.getInt(item) == SORT_SIZE) {
+                    updateStorage(item, true, startScan = true)
+                }
+            }
+        }
+        HookEntry.log("STOCK_APPS_SIZE native fallback: ${error.javaClass.simpleName}")
     }
 
     private fun addPartialStatus(target: Any): View? {
@@ -188,13 +205,15 @@ internal class StockAppsStorage(
         update.loading = alreadyLoading
         if (!alreadyLoading) {
             val visible = Runnable {
-                if (updates[target] === update && resumed.getBoolean(target)) {
+                if (updates[target] !== update) return@Runnable
+                runCatching {
+                    if (!resumed.getBoolean(target)) return@runCatching
                     loading.get(target)?.let { controller ->
-                        display.invoke(controller, false, false, false)
                         update.loading = true
+                        display.invoke(controller, false, false, false)
                         HookEntry.log("STOCK_APPS_SORT loading")
                     }
-                }
+                }.onFailure { fallback(target, it) }
             }
             update.delay = visible
             main.postDelayed(visible, LOADING_DELAY_MS)
@@ -205,12 +224,13 @@ internal class StockAppsStorage(
         val update = updates.remove(target) ?: return false
         update.delay?.let(main::removeCallbacks)
         update.job?.cancelled?.set(true)
-        update.partialStatus?.let { status -> (status.parent as? ViewGroup)?.removeView(status) }
+        runCatching { update.partialStatus?.let { status -> (status.parent as? ViewGroup)?.removeView(status) } }
         if (restore && update.loading) {
-            loading.get(target)?.let { controller ->
+            runCatching {
+                val controller = requireNotNull(loading.get(target))
                 if (itemCount.invoke(target) as Int > 0) display.invoke(controller, true, false, false)
                 else showEmpty.invoke(controller)
-            }
+            }.onFailure { runCatching { updateLoading.invoke(target) } }
         }
         return update.loading
     }

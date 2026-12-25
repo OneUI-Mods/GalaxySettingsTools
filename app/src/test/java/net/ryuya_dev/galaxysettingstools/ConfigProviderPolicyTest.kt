@@ -67,8 +67,25 @@ class ConfigProviderPolicyTest {
         assertTrue(ConfigProvider.blockedHosts(prefs, boot + 1).isEmpty())
     }
 
+    @Test
+    fun failedCommitRestoresEpochAndBlockedHosts() {
+        val prefs = InMemorySharedPreferences()
+        prefs.edit().putLong(ConfigProvider.GUARD_RESET_EPOCH, 17L)
+            .putBoolean(ConfigProvider.guardBlockedKey(HookEntry.SETTINGS), true)
+            .putInt(ConfigProvider.guardBlockedBootKey(HookEntry.SETTINGS), 7).apply()
+        val previous = prefs.all
+        prefs.commitSucceeds = false
+        assertFalse(ConfigProvider.saveGuardReset(prefs, 41L))
+        assertEquals(previous, prefs.all)
+        prefs.commitSucceeds = true
+        assertTrue(ConfigProvider.saveGuardReset(prefs, 11L))
+        assertEquals(18L, prefs.getLong(ConfigProvider.GUARD_RESET_EPOCH, 0L))
+        assertTrue(ConfigProvider.blockedHosts(prefs, 7).isEmpty())
+    }
+
     /** 純粋 JVM テスト用の最小インメモリ SharedPreferences 実装。 */
     private class InMemorySharedPreferences : SharedPreferences {
+        var commitSucceeds = true
         private val values = linkedMapOf<String, Any?>()
 
         override fun getAll(): MutableMap<String, *> = HashMap(values)
@@ -97,7 +114,7 @@ class ConfigProviderPolicyTest {
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean {
                 apply()
-                return true
+                return commitSucceeds
             }
             override fun apply() {
                 if (clearAll) values.clear()

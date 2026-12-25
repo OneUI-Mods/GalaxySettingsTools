@@ -16,14 +16,6 @@
     public void onHotReloaded(io.github.libxposed.api.XposedModuleInterface$HotReloadedParam);
 }
 
-# AndroidManifest 登録コンポーネント
--keep class net.ryuya_dev.galaxysettingstools.ConfigProvider { *; }
-
-# DexKit JNI (libdexkit.so) から直接参照される native メソッドのみ保持
--keepclasseswithmembers,includedescriptorclasses class org.luckypray.dexkit.** {
-    native <methods>;
-}
-
 # ホストアプリ側 ClassLoader / DexKit へ文字列で渡すライブラリクラス名の R8 書き換えを防止
 -keep class androidx.appcompat.widget.SwitchCompat
 -keep class androidx.fragment.app.Fragment

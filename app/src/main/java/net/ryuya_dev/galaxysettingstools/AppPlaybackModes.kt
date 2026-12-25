@@ -12,7 +12,6 @@ import dev.ryuya.xposedkit.snapshotKeys
 import dev.ryuya.xposedkit.snapshotPairs
 import dev.ryuya.xposedkit.snapshotValues
 import java.util.WeakHashMap
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -38,8 +37,8 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
         }, "AppPlaybackModes")
     }.apply { allowCoreThreadTimeOut(true) }
     private val rows = WeakHashMap<CompoundButton, Row>()
-    private val modes = ConcurrentHashMap<AppPlaybackPolicy.Key, Int>()
-    private val writing = mutableSetOf<AppPlaybackPolicy.Key>()
+    private val modes = HashMap<AppPlaybackPolicy.Key, Int>()
+    private val writing = mutableMapOf<AppPlaybackPolicy.Key, Int>()
     private var bulkWriting = false
     private var preloadedOverrides = false
     private var rendering = false
@@ -158,47 +157,31 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
         }
     }
 
-    fun countMuted(infos: List<ApplicationInfo>): Int {
-        if (infos.isEmpty()) return 0
-        val keys = infos.map { AppPlaybackPolicy.Key(it.packageName, it.uid) }
-        return AppPlaybackPolicy.countMuted(keys, modes)
-    }
+    fun enableTargets(infos: List<ApplicationInfo>): Set<AppPlaybackPolicy.Key> =
+        AppPlaybackPolicy.enableTargets(infos.map { AppPlaybackPolicy.Key(it.packageName, it.uid) }, modes, writing)
 
     fun isBulkWriting(): Boolean = bulkWriting
 
-    /** 指定一覧のうち許可されていない全アプリを一括で `MODE_ALLOWED` に設定する。 */
+    /** 確認ダイアログに含めた対象だけを変更する。 */
     fun enableAll(
-        infos: List<ApplicationInfo>,
+        targets: Set<AppPlaybackPolicy.Key>,
         onComplete: (AppPlaybackPolicy.BulkEnableResult) -> Unit,
     ) {
-        if (closed || bulkWriting) return
-        val targets = infos.distinctBy { AppPlaybackPolicy.Key(it.packageName, it.uid) }
+        if (closed || bulkWriting || targets.isEmpty()) return
         bulkWriting = true
         rows.snapshotPairs().forEach { (button, row) -> render(button, row, animate = false) }
         onStateChanged?.invoke()
 
         val epoch = refreshEpoch
         worker.execute {
-            var enabledCount = 0
-            var failedCount = 0
-            var alreadyAllowedCount = 0
-            val updated = LinkedHashMap<AppPlaybackPolicy.Key, Int>(targets.size)
-
-            for (info in targets) {
-                val key = AppPlaybackPolicy.Key(info.packageName, info.uid)
-                val current = modes[key] ?: runCatching { ops.read(info) }.getOrDefault(AppPlaybackPolicy.MODE_UNAVAILABLE)
-                if (AppPlaybackPolicy.isAllowed(current)) {
-                    updated[key] = AppPlaybackPolicy.MODE_ALLOWED
-                    alreadyAllowedCount++
-                    continue
+            val updated = HashMap<AppPlaybackPolicy.Key, Int>(targets.size)
+            fun read(key: AppPlaybackPolicy.Key) =
+                runCatching { ops.read(key) }.getOrDefault(AppPlaybackPolicy.MODE_UNAVAILABLE)
+            val result = AppPlaybackPolicy.enableConfirmed(targets, updated, ::read) { key ->
+                runCatching { ops.set(key, AppOpsManager.MODE_ALLOWED) }.getOrElse {
+                    HookEntry.log("APP_PLAYBACK_BULK_WRITE ${key.packageName} ${it.cause?.javaClass?.simpleName ?: it.javaClass.simpleName}")
+                    read(key)
                 }
-                val actual = runCatching { ops.set(info, AppOpsManager.MODE_ALLOWED) }
-                    .getOrElse {
-                        HookEntry.log("APP_PLAYBACK_BULK_WRITE ${info.packageName} ${it.cause?.javaClass?.simpleName ?: it.javaClass.simpleName}")
-                        runCatching { ops.read(info) }.getOrDefault(AppPlaybackPolicy.MODE_UNAVAILABLE)
-                    }
-                updated[key] = actual
-                if (AppPlaybackPolicy.isAllowed(actual)) enabledCount++ else failedCount++
             }
 
             main.post {
@@ -209,13 +192,13 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
                 }
                 rows.snapshotPairs().forEach { (button, row) -> render(button, row, animate = true) }
                 onStateChanged?.invoke()
-                onComplete(AppPlaybackPolicy.BulkEnableResult(enabledCount, failedCount, alreadyAllowedCount))
+                onComplete(result)
             }
         }
     }
 
     private fun render(button: CompoundButton, row: Row, animate: Boolean) {
-        val mode = modes[row.key]
+        val mode = AppPlaybackPolicy.displayedMode(row.key, modes, writing)
         if (button.contentDescription != row.label) button.contentDescription = row.label
         val description = row.strings.getText(when (mode) {
             AppOpsManager.MODE_ALLOWED -> R.string.app_playback_allow
@@ -244,14 +227,16 @@ internal class AppPlaybackModes(private val ops: AppPlaybackOps) {
     }
 
     private fun change(button: CompoundButton, row: Row, checked: Boolean) {
-        if (closed || bulkWriting || rows[button] !== row || !writing.add(row.key)) return
-        rows.snapshotPairs().forEach { (view, item) -> if (item.key == row.key) render(view, item, animate = true) }
+        if (closed || bulkWriting || rows[button] !== row || row.key in writing) return
         val requested = if (checked) AppOpsManager.MODE_ALLOWED else AppOpsManager.MODE_IGNORED
+        writing[row.key] = requested
+        rows.snapshotPairs().forEach { (view, item) -> if (item.key == row.key) render(view, item, animate = true) }
+        onStateChanged?.invoke()
         worker.execute {
-            val actual = runCatching { ops.set(row.info, requested) }
+            val actual = runCatching { ops.set(row.key, requested) }
                 .getOrElse {
                     HookEntry.log("APP_PLAYBACK_WRITE ${it.cause?.javaClass?.simpleName ?: it.javaClass.simpleName}")
-                    runCatching { ops.read(row.info) }.getOrDefault(AppPlaybackPolicy.MODE_UNAVAILABLE)
+                    runCatching { ops.read(row.key) }.getOrDefault(AppPlaybackPolicy.MODE_UNAVAILABLE)
                 }
             main.post {
                 if (closed) return@post

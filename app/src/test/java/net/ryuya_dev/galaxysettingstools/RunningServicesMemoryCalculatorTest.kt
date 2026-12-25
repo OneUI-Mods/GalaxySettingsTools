@@ -80,4 +80,37 @@ class RunningServicesMemoryCalculatorTest {
         val parsed = RunningServicesMemoryCalculator.parseProcMemInfo(legacy)!!
         assertEquals(3_000_000L * 1024L, parsed.effectiveAvailableBytes())
     }
+
+    @Test
+    fun coalescesReadsAndDiscardsResultsAfterDisable() {
+        val work = ArrayList<Runnable>()
+        val posts = ArrayList<() -> Unit>()
+        var time = 0L
+        var reads = 0
+        val snapshots = RunningServicesMemoryCalculator.Snapshots<Any>(
+            work::add, { posts.add(it) }, { time },
+        ) {
+            reads++
+            RunningServicesMemoryCalculator.parseProcMemInfo(sampleMemInfo)
+        }
+        val target = Any()
+        var updates = 0
+        fun request() = snapshots.request(target) { _, _ -> updates++ }
+        request()
+        request()
+        assertEquals(0, reads)
+        work.single().run()
+        assertEquals(0, updates)
+        posts.single().invoke()
+        request()
+        assertEquals(2, updates)
+        assertEquals(1, reads)
+        time = 2_000L
+        request()
+        work.last().run()
+        snapshots.clear()
+        posts[1].invoke()
+        assertEquals(2, reads)
+        assertEquals(2, updates)
+    }
 }

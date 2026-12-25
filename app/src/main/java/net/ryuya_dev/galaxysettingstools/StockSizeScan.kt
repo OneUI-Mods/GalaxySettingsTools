@@ -54,6 +54,16 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
     data class Candidate(val entry: Any, val info: ApplicationInfo)
     class Job {
         val cancelled = AtomicBoolean()
+
+        /** 遅延通知の失敗時は後続の通知を止め、復旧処理の例外もホストへ伝播させない。 */
+        fun deliver(onFailure: (Throwable) -> Unit, callback: () -> Unit) {
+            if (cancelled.get()) return
+            try {
+                callback()
+            } catch (error: Throwable) {
+                if (cancelled.compareAndSet(false, true)) runCatching { onFailure(error) }
+            }
+        }
     }
 
     fun missing(adapter: Any, rows: List<*>, attempted: Set<ApplicationInfo>): List<Candidate> {
@@ -76,6 +86,7 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
         candidates: List<Candidate>,
         onPartial: (Job) -> Unit,
         onComplete: (Job) -> Unit,
+        onFailure: (Throwable) -> Unit,
     ): Job {
         val job = Job()
         if (closed || workers.isShutdown) {
@@ -122,7 +133,7 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
                 executeSafely(workers, { closed }) {
                     if (left.get() > 0 && publishResolved() > 0 && !closed && !job.cancelled.get()) {
                         main.post {
-                            if (!closed && !job.cancelled.get() && left.get() > 0) onPartial(job)
+                            if (!closed && left.get() > 0) job.deliver(onFailure) { onPartial(job) }
                         }
                     }
                 }
@@ -149,11 +160,13 @@ internal class StockSizeScan(loader: ClassLoader, adapter: Class<*>) {
                             if (!closed && !job.cancelled.get()) {
                                 val saved = synchronized(apps) { published.count { it } }
                                 HookEntry.log("STOCK_APPS_SIZE selected=${candidates.size} saved=$saved elapsed=${SystemClock.elapsedRealtime() - started}ms")
-                                main.post { if (!closed && !job.cancelled.get()) onComplete(job) }
+                                main.post { if (!closed) job.deliver(onFailure) { onComplete(job) } }
                             }
                         } else if (!closed && !workers.isShutdown) {
                             // 最後の測定が終わるのを少し待ち、未完了なら測定済みの項目だけを反映する。
-                            main.postDelayed({ publishPartialIfPending() }, PARTIAL_RESULT_DELAY_MS)
+                            main.postDelayed({
+                                if (!closed) job.deliver(onFailure) { publishPartialIfPending() }
+                            }, PARTIAL_RESULT_DELAY_MS)
                         }
                     }
                 }

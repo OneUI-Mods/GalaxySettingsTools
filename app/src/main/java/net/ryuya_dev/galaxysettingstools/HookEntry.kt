@@ -2,7 +2,6 @@ package net.ryuya_dev.galaxysettingstools
 
 import android.app.Application
 import android.database.ContentObserver
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -21,7 +20,12 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import net.ryuya_dev.galaxysettingstools.compat.DexFeatureCache
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 import net.ryuya_dev.galaxysettingstools.compat.SystemUiDexResolvers
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 class HookEntry : XposedModule() {
     private val main = Handler(Looper.getMainLooper())
@@ -30,9 +34,24 @@ class HookEntry : XposedModule() {
     private var unlockHandle: CancelHandle? = null
     private val pendingOldHooks = PendingOldHooks { log("OLD_HOOK_UNHOOK ${it.javaClass.simpleName}") }
     private var host: Application? = null
-    private var preparingLoader: ClassLoader? = null
-    private var blockedLoader: ClassLoader? = null
-    private var blockedResetEpoch: Long = 0L
+    private val attemptLock = ReentrantLock()
+    private val worker = ThreadPoolExecutor(
+        1, 1, 2L, TimeUnit.SECONDS, LinkedBlockingQueue(),
+    ) { task ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            task.run()
+        }, "SettingsToolsHost")
+    }.apply { allowCoreThreadTimeOut(true) }
+    @Volatile private var preparing: Preparation? = null
+
+    private class Preparation(
+        val loader: ClassLoader,
+        val generation: Long,
+        val reloading: Boolean,
+        var state: ReloadState,
+    )
+
     private var guardResetObserver: ContentObserver? = null
     private var runtime: Runtime? = null
     private var auxiliary: AuxiliaryRuntime? = null
@@ -70,54 +89,104 @@ class HookEntry : XposedModule() {
                 startHook?.unhook()
                 startHook = null
                 host = app
-                startHostWhenUnlocked(app, loader, process)
+                startHostWhenUnlocked(app, Preparation(loader, startGeneration.get(), false, ReloadState()))
             }
         })
     }
 
-    private fun startHostWhenUnlocked(app: Application, loader: ClassLoader, process: String) {
-        // ロック解除待ちも準備中として扱い、リロード時に次の世代へローダーを引き継ぐ。
-        preparingLoader = loader
+    private fun startHostWhenUnlocked(app: Application, pending: Preparation) {
+        preparing = pending
         unlockHandle?.cancel()
         unlockHandle = UnlockGate.whenUnlocked(app) {
+            if (!current(pending)) return@whenUnlocked
             unlockHandle = null
-            prepareAndStartHost(app, loader, process)
+            worker.execute {
+                runCatching {
+                    if (!current(pending)) return@execute
+                    val state = pending.state
+                    val guard = if (state.attemptRecorded) {
+                        if (state.healthAt == 0L) null else CrashGuard.resume(app)
+                    } else {
+                        val epoch = ConfigProvider.guardResetEpoch(app)
+                        recordAttempt(app, pending, epoch) ?: return@execute
+                    }
+                    if (guard?.blocked() == true) {
+                        main.post { if (current(pending)) enterBlockedState(app, pending, guard.resetEpoch) }
+                    } else {
+                        prepareAndInstall(app, pending, guard)
+                    }
+                }.onFailure { log("HOST_START process=${app.packageName} ${it.javaClass.simpleName}: ${it.message}") }
+            }
         }
     }
 
-    /**
-     * ガード判定および DexKit キャッシュ一括プリフェッチ／探索をバックグラウンドワーカーで完了させ、
-     * メインスレッドを同期 IPC・同期 DexKit スキャンでブロックせずにフックを導入する。
-     */
-    private fun prepareAndStartHost(app: Application, loader: ClassLoader, process: String) {
-        val generation = startGeneration.incrementAndGet()
-        Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            runCatching {
-                val resetEpoch = ConfigProvider.guardResetEpoch(app)
-                val guard = CrashGuard.enter(app, resetEpoch)
-                if (!guard.blocked()) {
-                    prepareHostDexFeatures(app)
-                }
-                main.post {
-                    if (startGeneration.get() != generation || host !== app) return@post
-                    preparingLoader = null
-                    runCatching {
-                        if (guard.blocked()) {
-                            enterBlockedState(app, loader, process, resetEpoch)
-                        } else {
-                            clearBlockedState(app)
-                            installHost(app, loader, guard, emptyArray<Any>(), HEALTH_DELAY_MS)
-                        }
-                    }.onFailure { log("HOST_START process=$process ${it.javaClass.simpleName}: ${it.message}") }
-                }
-            }.onFailure {
-                main.post {
-                    if (startGeneration.get() == generation) preparingLoader = null
-                }
-                log("HOST_START process=$process ${it.javaClass.simpleName}: ${it.message}")
+    private fun current(pending: Preparation) =
+        startGeneration.get() == pending.generation && preparing === pending
+
+    // 記録の確定と引き継ぎ用フラグの更新を不可分にする。メイン側は待たずに更新を見送れる。
+    private fun recordAttempt(app: Application, pending: Preparation, epoch: Long): CrashGuard? =
+        attemptLock.withLock {
+            if (!current(pending) || pending.state.attemptRecorded) return null
+            val guard = CrashGuard.enter(app, epoch)
+            if (!guard.blocked()) {
+                pending.state = ReloadState(pending.state.views, pending.state.healthAt, attemptRecorded = true)
             }
-        }, "SettingsToolsPrepare").start()
+            guard
+        }
+
+    /** ワーカーで解析と初期設定の取得を済ませ、同一世代だけが画面に再接続する。 */
+    private fun prepareAndInstall(app: Application, pending: Preparation, guard: CrashGuard?) {
+        if (!current(pending)) return
+        runCatching {
+            if (!isHostDexPrepared(app)) prepareHostDexFeatures(app)
+        }.onFailure { log("HOST_DEX_PREPARE ${it.javaClass.simpleName}") }
+        if (!current(pending)) return
+        val config = if (app.packageName == SETTINGS) ConfigProvider.readSettings(app) else null
+        main.post {
+            if (!current(pending) || host !== app) return@post
+            val state = pending.state
+            val healthAt = when {
+                guard == null -> 0L
+                state.healthAt > 0L -> state.healthAt
+                else -> SystemClock.uptimeMillis() + HEALTH_DELAY_MS
+            }
+            runCatching {
+                clearBlockedState(app)
+                when (app.packageName) {
+                    SETTINGS -> installSettings(app, pending.loader, state.views, healthAt, config)
+                    SYSTEM_UI, LAUNCHER -> installAuxiliary(app, pending.loader, healthAt)
+                }
+                preparing = null
+                if (guard != null) scheduleHealth(guard, healthAt, pending.generation)
+                main.post ready@{
+                    if (startGeneration.get() != pending.generation) return@ready
+                    worker.execute {
+                        if (startGeneration.get() == pending.generation) {
+                            if (app.packageName == SETTINGS) ConfigProvider.reportSettingsReady(app)
+                            else ConfigProvider.reportHostReady(app, app.packageName)
+                        }
+                    }
+                }
+                if (pending.reloading) {
+                    log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+                }
+            }.onFailure { log("HOST_INSTALL process=${app.packageName} ${it.javaClass.simpleName}: ${it.message}") }
+        }
+    }
+
+    private fun scheduleHealth(guard: CrashGuard, healthAt: Long, generation: Long) {
+        main.postAtTime({
+            if (startGeneration.get() == generation) {
+                worker.execute {
+                    attemptLock.withLock {
+                        if (startGeneration.get() == generation) {
+                            runCatching { guard.healthy() }
+                                .onFailure { log("GUARD_HEALTH_ERROR ${it.javaClass.simpleName}") }
+                        }
+                    }
+                }
+            }
+        }, healthAt)
     }
 
     /** ホスト種別ごとの DexKit キャッシュがすべてインメモリに揃っているか確認する。 */
@@ -139,17 +208,7 @@ class HookEntry : XposedModule() {
         }
     }
 
-    private fun installHost(
-        app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long,
-    ) {
-        when (app.packageName) {
-            SETTINGS -> installSettings(app, loader, guard, previous, healthDelay)
-            SYSTEM_UI, LAUNCHER -> installAuxiliary(app, loader, guard, healthDelay)
-            else -> error("Unsupported host")
-        }
-    }
-
-    private fun installAuxiliary(app: Application, loader: ClassLoader, guard: CrashGuard?, healthDelay: Long) {
+    private fun installAuxiliary(app: Application, loader: ClassLoader, healthAt: Long) {
         check(UnlockGate.isUnlocked(app))
         val isLauncher = app.packageName == LAUNCHER
         val scope = SystemUiHookScope { log("AUXILIARY_RETIRE ${it.javaClass.simpleName}") }
@@ -168,32 +227,27 @@ class HookEntry : XposedModule() {
             scope.close()
             throw failure
         }
-        val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
         auxiliary = AuxiliaryRuntime(loader, healthAt)
-        host = app
-        if (guard != null) main.postDelayed(guard::healthy, healthDelay)
-        main.post {
-            Thread({
-                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                ConfigProvider.reportHostReady(app, app.packageName)
-            }, "SettingsToolsAuxReady").start()
-        }
         val ready = if (isLauncher) "LAUNCHER_HOOKS_READY" else "NAVIGATION_SYSTEMUI_READY"
         log("$ready version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
     }
 
-    private fun installSettings(app: Application, loader: ClassLoader, guard: CrashGuard?, previous: Array<*>, healthDelay: Long) {
+    private fun installSettings(
+        app: Application, loader: ClassLoader, previous: Array<*>, healthAt: Long, config: HostSettings?,
+    ) {
         check(app.packageName == SETTINGS && UnlockGate.isUnlocked(app))
         val scope = SystemUiHookScope { log("SETTINGS_RETIRE ${it.javaClass.simpleName}") }
         val editor = DeveloperAnimationHooks()
         val filter = StockAppsFilterHooks()
-        val batteryHealth = BatteryHealthInfoHooks()
-        val runningServices = RunningServicesHooks()
+        val batteryHealth = BatteryHealthInfoHooks(worker)
+        val runningServices = RunningServicesHooks(worker)
         val nightMode = StockNightModeHooks()
         val extended = if (Build.VERSION.SDK_INT >= 37) ExtendedSettingsHooks() else null
         scope.onRetire(editor::close)
         scope.onRetire(batteryHealth::close)
         scope.onRetire(runningServices::close)
+        val observer = SettingsObserver(app, editor, batteryHealth, runningServices)
+        scope.onRetire(observer::close)
         extended?.let {
             scope.onRetire(it.startup::close)
             scope.onRetire(it.sound::close)
@@ -209,7 +263,7 @@ class HookEntry : XposedModule() {
                 editor.install(app, loader)
                 batteryHealth.install(app, loader)
                 runningServices.install(app, loader)
-                extended?.startup?.install(app, loader, app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode)
+                extended?.startup?.install(app, loader, DexFeatureCache.hostVersion(app))
                 extended?.sound?.install(app, loader)
                 filter.install(app, loader, optimizeStorage = extended != null)
                 if (extended != null) {
@@ -220,6 +274,7 @@ class HookEntry : XposedModule() {
             }
             check(SystemUiHookScopes.trySwitch(scope) { it?.close() })
             deoptSession.scheduleCallGraph(app)
+            observer.start(config)
             editor.reattachControllers(previous)
             extended?.sound?.reattach(previous)
             filter.reattach(previous)
@@ -228,51 +283,93 @@ class HookEntry : XposedModule() {
             scope.close()
             throw failure
         }
-        val healthAt = if (guard == null) 0 else SystemClock.uptimeMillis() + healthDelay
         runtime = Runtime(loader, editor, filter, nightMode, extended, healthAt)
-        host = app
-        if (guard != null) main.postDelayed(guard::healthy, healthDelay)
-        // 設定アプリの初回描画中に管理アプリのプロバイダーを起動しないよう、状態通知を遅らせる。
-        main.post {
-            Thread({
-                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                ConfigProvider.reportSettingsReady(app)
-            }, "SettingsToolsReady").start()
-        }
         log("SETTINGS_HOOKS_READY version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
     }
 
-    override fun onHotReloading(param: HotReloadingParam): Boolean = MainThreadReload.run(main) {
-        val settings = runtime
-        val other = auxiliary
-        val app = host ?: return@run false
-        val loader = settings?.loader ?: other?.loader ?: blockedLoader ?: preparingLoader ?: return@run false
-        val wasBlocked = settings == null && other == null && blockedLoader != null
-        val wasPreparing = settings == null && other == null && blockedLoader == null && preparingLoader != null
-        val healthAt = if (wasBlocked || wasPreparing) -1L else settings?.healthAt ?: other?.healthAt ?: 0L
-        if (settings != null && (!settings.editor.readyForHotReload() || !settings.filter.readyForHotReload() ||
-                !settings.nightMode.readyForHotReload() || settings.extended?.readyForHotReload() == false)
-        ) return@run false
-        if (!wasBlocked && !wasPreparing && !SystemUiHookScopes.tryRetire {
-                val views = settings?.let {
-                    (it.editor.liveControllers().asList() + it.extended?.sound?.liveState().orEmpty() + it.filter.liveState()).toTypedArray()
-                } ?: emptyArray<Any>()
-                param.setSavedInstanceState(arrayOf(app, loader, views, healthAt))
-            }) return@run false
-        if (wasBlocked || wasPreparing) {
-            param.setSavedInstanceState(arrayOf(app, loader, emptyArray<Any>(), healthAt))
+    /** 三つの機能で設定の読み取りと再試行を共有する。 */
+    private inner class SettingsObserver(
+        val app: Application,
+        val editor: DeveloperAnimationHooks,
+        val battery: BatteryHealthInfoHooks,
+        val services: RunningServicesHooks,
+    ) : ContentObserver(main) {
+        @Volatile private var closed = false
+        private var revision = 0L
+
+        fun start(initial: HostSettings?) {
+            editor.observeConfigRetry(::refresh)
+            deliver(initial)
+            runCatching { app.contentResolver.registerContentObserver(ConfigProvider.URI, false, this) }
+                .onFailure { log("SETTINGS_OBSERVER ${it.javaClass.simpleName}") }
+            // 初期取得から登録までに通知済みの変更も拾う。
+            refresh()
         }
-        unlockHandle?.cancel()
-        unlockHandle = null
-        ModernHook.retireDeoptSession()
-        startGeneration.incrementAndGet()
-        preparingLoader = null
-        runtime = null
-        auxiliary = null
-        clearBlockedState(app)
-        host = null
-        main.removeCallbacksAndMessages(null)
-        true
+
+        override fun onChange(selfChange: Boolean) = refresh()
+
+        private fun refresh() {
+            if (closed) return
+            val request = ++revision
+            worker.execute {
+                if (closed) return@execute
+                val latest = ConfigProvider.readSettings(app)
+                main.post { if (!closed && revision == request) deliver(latest) }
+            }
+        }
+
+        private fun deliver(settings: HostSettings?) {
+            editor.applyConfig(settings?.animation)
+            if (settings != null) {
+                battery.setEnabled(settings.battery)
+                services.setEnabled(settings.services)
+            }
+        }
+
+        fun close() {
+            closed = true
+            runCatching { app.contentResolver.unregisterContentObserver(this) }
+        }
+    }
+
+    override fun onHotReloading(param: HotReloadingParam): Boolean = MainThreadReload.run(main) {
+        if (!attemptLock.tryLock()) return@run false
+        try {
+            val settings = runtime
+            val other = auxiliary
+            val pending = preparing
+            val app = host ?: return@run false
+            if (pending != null) {
+                param.setSavedInstanceState(pending.state.save(app, pending.loader))
+            } else {
+                val loader = settings?.loader ?: other?.loader ?: return@run false
+                if (settings != null && (!settings.editor.readyForHotReload() || !settings.filter.readyForHotReload() ||
+                        !settings.nightMode.readyForHotReload() || settings.extended?.readyForHotReload() == false)
+                ) return@run false
+                if (!SystemUiHookScopes.tryRetire {
+                        val views = settings?.let {
+                            (it.editor.liveControllers().asList() + it.extended?.sound?.liveState().orEmpty() +
+                                it.filter.liveState()).toTypedArray()
+                        } ?: emptyArray<Any>()
+                        val state = ReloadState(views, settings?.healthAt ?: other?.healthAt ?: 0L)
+                        param.setSavedInstanceState(state.save(app, loader))
+                    }) return@run false
+            }
+            startGeneration.incrementAndGet()
+            preparing = null
+            unlockHandle?.cancel()
+            unlockHandle = null
+            ModernHook.retireDeoptSession()
+            runtime = null
+            auxiliary = null
+            clearBlockedState(app)
+            host = null
+            main.removeCallbacksAndMessages(null)
+            worker.shutdownNow()
+            true
+        } finally {
+            attemptLock.unlock()
+        }
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
@@ -281,114 +378,55 @@ class HookEntry : XposedModule() {
         pendingOldHooks.track(param.oldHookHandles)
         val previous = param.savedInstanceState as Array<*>
         val app = previous[0] as Application
-        val loader = previous[1] as ClassLoader
-        val views = previous[2] as Array<*>
-        val healthAt = previous[3] as Long
-        check(MainThreadReload.run(main) {
-            host = app
-            pendingOldHooks.unhookAll()
-            if (healthAt < 0L) {
-                // ブロック中・準備中のホストはロック解除を確認してから再判定する。
-                startHostWhenUnlocked(app, loader, param.processName)
-            } else if (isHostDexPrepared(app)) {
-                val guard = if (healthAt > 0) CrashGuard.resume(app) else null
-                installHost(app, loader, guard, views, (healthAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
-            } else {
-                // バージョン更新直後でキャッシュ未準備の場合はバックグラウンド準備後に再接続する。
-                val generation = startGeneration.incrementAndGet()
-                preparingLoader = loader
-                Thread({
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                    runCatching {
-                        val guard = if (healthAt > 0) CrashGuard.resume(app) else null
-                        prepareHostDexFeatures(app)
-                        main.post {
-                            if (startGeneration.get() != generation || host !== app) return@post
-                            preparingLoader = null
-                            runCatching {
-                                installHost(
-                                    app,
-                                    loader,
-                                    guard,
-                                    views,
-                                    (healthAt - SystemClock.uptimeMillis()).coerceAtLeast(0),
-                                )
-                            }.onFailure {
-                                log("HOT_RELOAD_INSTALL_ERROR process=${param.processName} ${it.javaClass.simpleName}: ${it.message}")
-                            }
-                        }
-                    }.onFailure {
-                        main.post {
-                            if (startGeneration.get() == generation) preparingLoader = null
-                        }
-                        log("HOT_RELOAD_PREPARE_ERROR process=${param.processName} ${it.javaClass.simpleName}: ${it.message}")
-                    }
-                }, "SettingsToolsHotReload").start()
-            }
-            log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
-            true
-        })
+        val generation = startGeneration.incrementAndGet()
+        val pending = Preparation(previous[1] as ClassLoader, generation, true, ReloadState.restore(previous))
+        val scheduled = MainThreadReload.reconnect(
+            runNow = { MainThreadReload.run(main, it) },
+            post = { main.post(it) },
+            isCurrent = { startGeneration.get() == generation },
+        ) {
+            runCatching {
+                host = app
+                pendingOldHooks.unhookAll()
+                startHostWhenUnlocked(app, pending)
+            }.onFailure { log("HOT_RELOAD_START_ERROR ${it.javaClass.simpleName}: ${it.message}") }
+        }
+        if (!scheduled) log("HOT_RELOAD_CANCELLED generation=$generation")
     }
 
-    /**
-     * クラッシュ保護でブロックされた状態へ移行し、GUI からの解除操作を監視して
-     * ホスト再起動なしで即座に再接続できるようにする。
-     */
-    private fun enterBlockedState(app: Application, loader: ClassLoader, process: String, resetEpoch: Long) {
-        blockedLoader = loader
-        blockedResetEpoch = resetEpoch
-        log("HOST_CRASH_GUARD process=$process")
-        main.post {
-            Thread({
-                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                ConfigProvider.reportGuardBlocked(app, process)
-            }, "SettingsToolsGuardReport").start()
-        }
-        if (guardResetObserver != null) return
+    private fun enterBlockedState(app: Application, pending: Preparation, epoch: Long) {
+        log("HOST_CRASH_GUARD process=${app.packageName}")
+        val reset = GuardReset(epoch)
         val observer = object : ContentObserver(main) {
-            override fun onChange(selfChange: Boolean, uri: Uri?) {
-                val currentHost = host ?: return
-                val currentLoader = blockedLoader ?: return
-                if (runtime != null || auxiliary != null) {
-                    clearBlockedState(currentHost)
-                    return
+            override fun onChange(selfChange: Boolean) {
+                if (guardResetObserver !== this || !current(pending)) return
+                worker.execute {
+                    if (!current(pending) || pending.state.attemptRecorded) return@execute
+                    runCatching {
+                        val latest = ConfigProvider.guardResetEpoch(app)
+                        val guard = reset.applyOnce(latest) {
+                            recordAttempt(app, pending, latest)?.takeUnless { it.blocked() }
+                        } ?: return@execute
+                        prepareAndInstall(app, pending, guard)
+                    }.onFailure { log("GUARD_LIVE_RESET_ERROR ${it.javaClass.simpleName}: ${it.message}") }
                 }
-                val generation = startGeneration.get()
-                Thread({
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                    val latestEpoch = ConfigProvider.guardResetEpoch(currentHost)
-                    if (!StartupPolicy.shouldResetBlockForEpoch(blockedResetEpoch, latestEpoch)) return@Thread
-                    val guard = runCatching { CrashGuard.enter(currentHost, latestEpoch) }.getOrNull() ?: return@Thread
-                    if (!guard.blocked()) {
-                        runCatching { prepareHostDexFeatures(currentHost) }
-                    }
-                    main.post {
-                        if (startGeneration.get() != generation ||
-                            host !== currentHost || blockedLoader !== currentLoader ||
-                            runtime != null || auxiliary != null) return@post
-                        runCatching {
-                            if (!guard.blocked()) {
-                                clearBlockedState(currentHost)
-                                installHost(currentHost, currentLoader, guard, emptyArray<Any>(), HEALTH_DELAY_MS)
-                            }
-                        }.onFailure {
-                            log("GUARD_LIVE_RESET_ERROR process=$process ${it.javaClass.simpleName}: ${it.message}")
-                        }
-                    }
-                }, "SettingsToolsGuardReset").start()
             }
+        }
+        worker.execute {
+            if (current(pending)) ConfigProvider.reportGuardBlocked(app, app.packageName, epoch)
         }
         guardResetObserver = observer
         runCatching {
             app.contentResolver.registerContentObserver(ConfigProvider.URI, false, observer)
+            // 登録前に発行された解除も、通常の通知と同じ直列経路で再確認する。
+            observer.onChange(false)
         }.onFailure {
-            guardResetObserver = null
+            clearBlockedState(app)
+            log("GUARD_OBSERVER_ERROR ${it.javaClass.simpleName}")
         }
     }
 
     private fun clearBlockedState(app: Application) {
-        blockedLoader = null
-        blockedResetEpoch = 0L
         val observer = guardResetObserver ?: return
         guardResetObserver = null
         runCatching { app.contentResolver.unregisterContentObserver(observer) }

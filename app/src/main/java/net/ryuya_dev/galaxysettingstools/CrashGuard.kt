@@ -22,10 +22,11 @@ class CrashGuard private constructor(
     private val isBlocked: Boolean,
 ) {
     fun blocked(): Boolean = isBlocked
+    internal val resetEpoch: Long get() = state.resetEpoch
 
     @Synchronized
     fun healthy() {
-        if (isBlocked) return
+        if (isBlocked || state.strikes == 0 || read(file) != state) return
         CrashGuardStorage.write(file, state.asHealthy(), onWarn = { _, error ->
             HookEntry.log("GUARD_HEALTH_WRITE_ERROR ${error?.javaClass?.simpleName}")
         })
@@ -49,7 +50,7 @@ class CrashGuard private constructor(
             val decision = evaluateAttempt(
                 previous, BuildConfig.VERSION_CODE, hostSignature, resetEpoch, System.currentTimeMillis(), exit,
             )
-            val guard = recordAttempt(file, decision)
+            val guard = recordAttempt(file, previous, decision)
             if (previous.disabled && !guard.blocked()) {
                 val process = context.packageName
                 HookEntry.log(
@@ -67,11 +68,16 @@ class CrashGuard private constructor(
 
         internal fun resume(context: Context): CrashGuard = resume(File(context.filesDir, FILE))
 
-        // 稼働中の世代を引き継ぐため、3回目の試行中でも次回用の停止フラグは適用しない。
+        // 稼働中の世代だけが再接続する。旧版で許可された3回目も正常確認できるようにする。
         internal fun resume(file: File): CrashGuard = CrashGuard(file, read(file), isBlocked = false)
 
-        private fun read(file: File): CrashGuardState =
-            CrashGuardStorage.read(file, onWarn = { message, error -> throw IOException(message, error) })
+        private fun read(file: File): CrashGuardState {
+            // キットは警告コールバックの例外を吸収するため、読取失敗は戻り値の取得後に伝える。
+            var failure: IOException? = null
+            val saved = CrashGuardStorage.read(file, onWarn = { message, error -> failure = IOException(message, error) })
+            failure?.let { throw it }
+            return saved
+        }
 
         internal fun enterForTest(
             file: File,
@@ -81,8 +87,9 @@ class CrashGuard private constructor(
             nowMs: Long,
             lastExit: StartupPolicy.Exit,
         ): CrashGuard {
-            val decision = evaluateAttempt(read(file), moduleVersion, hostSignature, resetEpoch, nowMs, lastExit)
-            return recordAttempt(file, decision)
+            val previous = read(file)
+            val decision = evaluateAttempt(previous, moduleVersion, hostSignature, resetEpoch, nowMs, lastExit)
+            return recordAttempt(file, previous, decision)
         }
 
         internal fun evaluateAttempt(
@@ -100,12 +107,17 @@ class CrashGuard private constructor(
             }
             // プロバイダーに接続できない場合は、ホスト更新時も適用済みのリセット世代を保持する。
             val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else previous.resetEpoch
-            return CrashGuardPolicy.evaluateBegin(current, moduleVersion, hostSignature, effectiveEpoch, nowMs)
+            val decision = CrashGuardPolicy.evaluateBegin(current, moduleVersion, hostSignature, effectiveEpoch, nowMs)
+            // 回数の上限判定はキットに任せ、許可した試行は3回目も正常確認待ちとして保存する。
+            // 旧形式の disabled=true は確定済みの停止と区別できないため、従来どおり停止を維持する。
+            return if (decision.first && decision.second.disabled) {
+                true to decision.second.copy(disabled = false)
+            } else decision
         }
 
-        private fun recordAttempt(file: File, decision: Pair<Boolean, CrashGuardState>): CrashGuard {
+        private fun recordAttempt(file: File, previous: CrashGuardState, decision: Pair<Boolean, CrashGuardState>): CrashGuard {
             val (allowed, next) = decision
-            if (allowed && !CrashGuardStorage.write(file, next)) {
+            if ((allowed || !previous.disabled) && !CrashGuardStorage.write(file, next)) {
                 throw IOException("起動試行を保存できません: $file")
             }
             // 3回目は正常確認の機会を残し、未確認のまま次に起動したときだけ停止する。
@@ -124,6 +136,24 @@ class CrashGuard private constructor(
                 // 終了履歴が取得できない場合も未完了の試行は維持する。
                 StartupPolicy.Exit.UNKNOWN
             }
+        }
+    }
+}
+
+/** 直列ワーカー上で、停止中の同一試行への二重解除を防ぐ。失敗時は同じ通知で再試行できる。 */
+internal class GuardReset(private val blockedEpoch: Long) {
+    private var processing: Long? = null
+    private var applied: Long? = null
+
+    fun <T : Any> applyOnce(epoch: Long, action: () -> T?): T? {
+        if (processing != null || applied != null || !StartupPolicy.shouldResetBlockForEpoch(blockedEpoch, epoch)) {
+            return null
+        }
+        processing = epoch
+        return try {
+            action()?.also { applied = epoch }
+        } finally {
+            processing = null
         }
     }
 }

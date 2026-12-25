@@ -51,10 +51,7 @@ internal object SystemUiDexResolvers {
      * キャッシュミスした機能がある場合のみ単一の DexKitBridge でバックグラウンド解析・保存する。
      */
     fun prepareAll(context: Context) {
-        val apkPath = context.applicationInfo.sourceDir
-        val missing = DexFeatureCache.prefetch(context, apkPath, FEATURE_NAMES)
-        if (missing.isEmpty()) return
-        DexFeatureCache.withLazyBridge(apkPath) {
+        DexFeatureCache.prepare(context, FEATURE_NAMES) { missing ->
             if (FEATURE_NAVIGATION_FRAGMENT_RELOAD in missing) resolveNavigationFragmentReload(context)
             if (FEATURE_NIGHT_MODE_TRANSITION in missing) resolveNightModeTransition(context)
             if (FEATURE_NIGHT_MODE_SHADE in missing) resolveNightModeShade(context)

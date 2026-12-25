@@ -174,11 +174,10 @@ object ModernHook {
 
     class Param(chain: XposedInterface.Chain) {
         @JvmField val thisObject: Any? = chain.thisObject
-        @JvmField val args: Array<Any?> = chain.args.toTypedArray()
+        @JvmField val args: List<Any?> = chain.args
         private var result: Any? = null
         private var throwable: Throwable? = null
         private var returnEarly = false
-        private val extras = mutableMapOf<String, Any?>()
 
         fun hasThrowable(): Boolean = throwable != null
 
@@ -190,16 +189,10 @@ object ModernHook {
             returnEarly = true
         }
 
-        fun setObjectExtra(key: String, value: Any?) {
-            extras[key] = value
-        }
-
-        fun getObjectExtra(key: String): Any? = extras[key]
-
         internal fun proceed(chain: XposedInterface.Chain) {
             if (returnEarly) return
             try {
-                result = chain.proceed(args)
+                result = chain.proceed()
             } catch (error: Throwable) {
                 throwable = error
             }

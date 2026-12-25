@@ -174,4 +174,16 @@ class DexFeatureCacheTest {
             ),
         )
     }
+
+    @Test
+    fun skipsIndividualLookupOnlyForConfirmedBatchMisses() {
+        val requested = listOf("sound|1", "battery|1", "apps|1")
+        val loaded = mapOf(
+            "sound|1" to DexFeatureCache.CachedEntry("ready", mapOf("a" to "b")),
+            "battery|1" to DexFeatureCache.CachedEntry("missing", emptyMap()),
+        )
+        assertEquals(setOf("apps|1"), DexFeatureCache.batchMisses(requested, loaded))
+        assertEquals(requested.toSet(), DexFeatureCache.batchMisses(requested, emptyMap()))
+        assertTrue(DexFeatureCache.batchMisses(requested, null).isEmpty())
+    }
 }

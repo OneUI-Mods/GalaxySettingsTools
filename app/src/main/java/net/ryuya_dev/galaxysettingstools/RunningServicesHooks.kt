@@ -3,10 +3,10 @@ package net.ryuya_dev.galaxysettingstools
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
-import android.database.ContentObserver
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.BidiFormatter
 import android.text.format.Formatter
@@ -24,6 +24,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.WeakHashMap
+import java.util.concurrent.Executor
 import kotlin.math.roundToInt
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 
@@ -34,18 +35,27 @@ import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
  * 2. One UI の拡張 AppBarLayout と Edge-to-Edge 下部インセット未適用により
  *    ListView の末尾までスクロールしきれない不具合を、実測ジオメトリから動的判定して必要な場合のみ修正。
  */
-internal class RunningServicesHooks {
+internal class RunningServicesHooks(private val worker: Executor) {
     private val main = Handler(Looper.getMainLooper())
     private val hooks = mutableListOf<ModernHook.Handle>()
-    @Volatile private var app: Application? = null
     @Volatile private var enabled = true
-    private var observer: ContentObserver? = null
+    private val fields = HashMap<Class<*>, MutableMap<String, Field?>>()
+    private val headerTitles = WeakHashMap<TextView, CharSequence>()
+    private val memory = RunningServicesMemoryCalculator.Snapshots<View>(
+        worker, { main.post(it) }, SystemClock::uptimeMillis,
+    )
+
+    private fun cachedField(type: Class<*>, name: String): Field? {
+        val resolved = fields.getOrPut(type) { hashMapOf() }
+        if (name !in resolved) resolved[name] = findFieldInHierarchy(type, name)
+        return resolved[name]
+    }
 
     /** フラグメントごとに動的検知した状態（拡張 AppBar を無効化したか、元のパディング値など）。 */
     private class ScrollSession(
-        var originalPaddingBottom: Int,
+        val originalPaddingBottom: Int,
+        val appBarAccess: AppBarAccess,
         var appBarBugDetected: Boolean = false,
-        var disabledExtendedAppBar: Boolean = false,
         var lastAppBarOffset: Int = 0,
         var appBarOffsetListenerAttached: Boolean = false,
         var appBarRef: WeakReference<Any>? = null,
@@ -56,15 +66,15 @@ internal class RunningServicesHooks {
         var scrollListener: AbsListView.OnScrollListener? = null,
         var previousScrollListener: AbsListView.OnScrollListener? = null,
         var pendingEvaluate: Runnable? = null,
-    )
+    ) {
+        val location = IntArray(2)
+        val changes = ScrollChanges()
+        var paddingChanged = false
+    }
 
     private val sessions = WeakHashMap<ListView, ScrollSession>()
 
     fun install(hostApp: Application, loader: ClassLoader) {
-        app = hostApp
-        enabled = ConfigProvider.runningServicesFixEnabled(hostApp)
-        registerObserver(hostApp)
-
         val dex = SettingsDexResolvers.resolveRunningServices(hostApp)
         val runningServicesClassName = dex?.runningServicesClass ?: DEFAULT_RUNNING_SERVICES_CLASS
         val fragmentClass = runCatching {
@@ -112,35 +122,25 @@ internal class RunningServicesHooks {
         val getInitialCallingPackage = findMethodInHierarchy(settingsActivityClass, "getInitialCallingPackage")
 
         hooks += ModernHook.aroundMethod(createUiFromIntent, ModernHook.Around { chain ->
-            val activity = chain.thisObject as? Activity
-            val intent = chain.args.getOrNull(0) as? Intent
-            val savedState = chain.args.getOrNull(1)
-            if (activity != null && intent != null) {
-                val caller = getInitialCallingPackage?.let {
-                    runCatching { it.invoke(activity) as? String }.getOrNull()
-                }
-                val devEnabled = runCatching {
-                    Settings.Global.getInt(
-                        activity.contentResolver,
-                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-                        0,
-                    ) != 0
-                }.getOrDefault(false)
-                if (shouldRedirectToRunningServices(
-                        hasExtra = intent.getBooleanExtra(EXTRA_OPEN_RUNNING_SERVICES, false),
-                        hasSavedState = savedState != null,
-                        callerPackage = caller,
-                        developerOptionsEnabled = devEnabled,
-                    )
-                ) {
-                    val subIntent = Intent()
-                        .setClassName(activity.packageName, NativeAppPlaybackList.SUB_SETTINGS)
-                        .putExtra(NativeAppPlaybackList.SHOW_FRAGMENT, runningServicesClassName)
-                        .putExtra(":settings:show_fragment_as_subsetting", true)
-                    if (runCatching { activity.startActivity(subIntent) }.isSuccess) {
-                        activity.finish()
-                        return@Around null
-                    }
+            if (chain.args.getOrNull(1) != null) return@Around chain.proceed()
+            val intent = chain.args.getOrNull(0) as? Intent ?: return@Around chain.proceed()
+            if (!intent.getBooleanExtra(EXTRA_OPEN_RUNNING_SERVICES, false)) return@Around chain.proceed()
+            val activity = chain.thisObject as? Activity ?: return@Around chain.proceed()
+            val caller = runCatching { getInitialCallingPackage?.invoke(activity) as? String }.getOrNull()
+            if (caller != BuildConfig.APPLICATION_ID) return@Around chain.proceed()
+            val devEnabled = runCatching {
+                Settings.Global.getInt(
+                    activity.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0,
+                ) != 0
+            }.getOrDefault(false)
+            if (shouldRedirectToRunningServices(true, false, caller, devEnabled)) {
+                val subIntent = Intent()
+                    .setClassName(activity.packageName, NativeAppPlaybackList.SUB_SETTINGS)
+                    .putExtra(NativeAppPlaybackList.SHOW_FRAGMENT, runningServicesClassName)
+                    .putExtra(":settings:show_fragment_as_subsetting", true)
+                if (runCatching { activity.startActivity(subIntent) }.isSuccess) {
+                    activity.finish()
+                    return@Around null
                 }
             }
             chain.proceed()
@@ -194,12 +194,6 @@ internal class RunningServicesHooks {
                         val listView = findListView(processesView) ?: return@runCatching
                         val session = sessions.remove(listView) ?: return@runCatching
                         detachScrollSession(listView, session)
-                        if (session.disabledExtendedAppBar && baseActivityClass != null && disableAppBarMethod != null) {
-                            val activity = getActivityMethod?.invoke(fragment) as? Activity ?: return@runCatching
-                            if (baseActivityClass.isInstance(activity)) {
-                                disableAppBarMethod.invoke(activity, false)
-                            }
-                        }
                     }
                 }
             })
@@ -225,7 +219,10 @@ internal class RunningServicesHooks {
         val appBar = hostActivity?.let { runCatching { appBarField?.get(it) }.getOrNull() }
 
         val session = sessions.getOrPut(listView) {
-            ScrollSession(originalPaddingBottom = listView.paddingBottom)
+            ScrollSession(
+                listView.paddingBottom,
+                AppBarAccess(appBar?.javaClass, hostActivity?.javaClass, disableAppBarMethod),
+            )
         }
 
         // セッションに保存したリスナーから画面や WeakHashMap のキーを強参照しない。
@@ -242,7 +239,6 @@ internal class RunningServicesHooks {
                 listView = currentList,
                 hostActivity = activityRef.get(),
                 appBar = appBarRef.get(),
-                disableAppBarMethod = disableAppBarMethod,
                 session = session,
                 explicitInsets = insets,
             )
@@ -311,6 +307,7 @@ internal class RunningServicesHooks {
                 if (current === installed) listView.setOnScrollListener(previous)
             }
         }
+        session.changes.restore()
         if (listView.getTag(TAG_SCROLL_WIRED) == true) listView.setTag(TAG_SCROLL_WIRED, null)
     }
 
@@ -319,7 +316,6 @@ internal class RunningServicesHooks {
         listView: ListView,
         hostActivity: Activity?,
         appBar: Any?,
-        disableAppBarMethod: Method?,
         session: ScrollSession,
         explicitInsets: WindowInsets? = null,
     ) {
@@ -332,15 +328,11 @@ internal class RunningServicesHooks {
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
         )?.bottom ?: 0
 
-        val location = IntArray(2)
+        val location = session.location
         listView.getLocationInWindow(location)
         val listBottomInWindow = location[1] + listView.height
 
-        val totalScrollRange = appBar?.let {
-            runCatching {
-                findMethodInHierarchy(it.javaClass, "getTotalScrollRange")?.invoke(it) as? Int
-            }.getOrNull()
-        } ?: 0
+        val totalScrollRange = session.appBarAccess.totalRange(appBar)
         val remainingCollapse = (totalScrollRange + session.lastAppBarOffset).coerceAtLeast(0)
 
         val extraBottom = (EXTRA_BOTTOM_DP * listView.resources.displayMetrics.density).roundToInt()
@@ -358,15 +350,11 @@ internal class RunningServicesHooks {
             ),
         )
 
-        if (decision.needsDisableExtendedAppBar && !session.disabledExtendedAppBar) {
+        if (decision.needsDisableExtendedAppBar && !session.appBarBugDetected) {
             session.appBarBugDetected = true
-            session.disabledExtendedAppBar = true
-            if (hostActivity != null) {
-                runCatching { disableAppBarMethod?.invoke(hostActivity, true) }
-            }
-            if (appBar != null) {
-                collapseAppBar(appBar)
-            }
+            session.appBarAccess.collapse(
+                session.changes, hostActivity, appBar, remainingCollapse.takeIf { totalScrollRange > 0 },
+            )
             HookEntry.log(
                 "RUNNING_SERVICES_SCROLL_BUG_DETECTED type=appbar_collapse " +
                     "listBottom=$listBottomInWindow rootH=$rootHeight remaining=$remainingCollapse",
@@ -374,9 +362,18 @@ internal class RunningServicesHooks {
         }
 
         if (decision.needsPaddingFix) {
-            processesView.clipToPadding = false
-            (listView.parent as? ViewGroup)?.clipToPadding = false
-            listView.clipToPadding = false
+            if (!session.paddingChanged) {
+                session.paddingChanged = true
+                val bottom = session.originalPaddingBottom
+                session.changes.remember(listView) {
+                    it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, bottom)
+                }
+                for (group in listOfNotNull(processesView, listView.parent as? ViewGroup, listView).distinct()) {
+                    val clip = group.clipToPadding
+                    session.changes.remember(group) { it.clipToPadding = clip }
+                    group.clipToPadding = false
+                }
+            }
             if (listView.paddingBottom != decision.desiredPaddingBottom) {
                 listView.setPadding(
                     listView.paddingLeft,
@@ -388,20 +385,46 @@ internal class RunningServicesHooks {
         }
     }
 
-    private fun collapseAppBar(appBar: Any) {
-        runCatching {
-            val setExpanded2 = findMethodInHierarchy(
-                appBar.javaClass,
-                "setExpanded",
-                Boolean::class.javaPrimitiveType!!,
-                Boolean::class.javaPrimitiveType!!,
-            )
-            if (setExpanded2 != null) {
-                setExpanded2.invoke(appBar, false, false)
-            } else {
-                findMethodInHierarchy(appBar.javaClass, "setExpanded", Boolean::class.javaPrimitiveType!!)
-                    ?.invoke(appBar, false)
+    /** 未検出のメソッドもセッション内で再探索しない。元値が不明な拡張設定には触れない。 */
+    internal class AppBarAccess(bar: Class<*>?, host: Class<*>?, private val disable: Method?) {
+        private val range = bar?.let { findMethodInHierarchy(it, "getTotalScrollRange") }
+        private val expanded = bar?.let { findMethodInHierarchy(it, "isExpanded") }
+        private val expand = bar?.let {
+            val bool = Boolean::class.javaPrimitiveType!!
+            findMethodInHierarchy(it, "setExpanded", bool, bool) ?: findMethodInHierarchy(it, "setExpanded", bool)
+        }
+        private val disabled = host?.let { findMethodInHierarchy(it, "isExtendedAppBarDisabled") }
+        private val extended = host?.let { findMethodInHierarchy(it, "isExtendedAppBar") }
+        private val disabledField = host?.takeIf { disabled == null && extended == null }?.let {
+            findFieldInHierarchy(it, "mIsExtendedAppBarDisabled")
+                ?: findFieldInHierarchy(it, "mDisableExtendedAppBar")
+                ?: findFieldInHierarchy(it, "mIsDisableExtendedAppBar")
+        }
+
+        fun totalRange(bar: Any?): Int = runCatching { range?.invoke(bar) as? Int }.getOrNull() ?: 0
+
+        fun collapse(changes: ScrollChanges, activity: Any?, bar: Any?, remaining: Int?) {
+            val wasExpanded = runCatching { expanded?.invoke(bar) as? Boolean }.getOrNull()
+                ?: remaining?.let { it > 0 }
+            val wasDisabled = runCatching {
+                disabled?.invoke(activity) as? Boolean ?: (extended?.invoke(activity) as? Boolean)?.not()
+                    ?: disabledField?.getBoolean(activity)
+            }.getOrNull()
+            val toggle = disable?.takeIf { activity != null && wasDisabled == false }
+            // 拡張機能の復帰で展開状態が変わる機種でも、最後に元の開閉状態へ戻す。
+            if (bar != null && expand != null && wasExpanded != null && (wasExpanded || toggle != null)) {
+                changes.remember(bar) { setExpanded(it, wasExpanded) }
             }
+            if (toggle != null && activity != null) {
+                changes.remember(activity) { toggle.invoke(it, false) }
+                runCatching { toggle.invoke(activity, true) }
+            }
+            if (bar != null && wasExpanded == true) runCatching { setExpanded(bar, false) }
+        }
+
+        private fun setExpanded(bar: Any, value: Boolean) {
+            val method = expand ?: return
+            if (method.parameterCount == 2) method.invoke(bar, value, false) else method.invoke(bar, value)
         }
     }
 
@@ -469,7 +492,7 @@ internal class RunningServicesHooks {
     }
 
     private fun findListView(processesView: ViewGroup): ListView? =
-        findFieldInHierarchy(processesView.javaClass, "mListView")?.get(processesView) as? ListView
+        cachedField(processesView.javaClass, "mListView")?.get(processesView) as? ListView
             ?: processesView.findViewById(android.R.id.list)
 
     private fun hookMemoryRefresh(processesViewClass: Class<*>, refreshUiMethodName: String) {
@@ -496,23 +519,27 @@ internal class RunningServicesHooks {
                 if (!enabled || param.hasThrowable()) return
                 val view = param.thisObject as? View ?: return
                 if (!processesViewClass.isInstance(view)) return
-                runCatching {
-                    reconcileMemoryHeader(
-                        view = view,
-                        stateField = stateField,
-                        adapterField = adapterField,
-                        headerField = headerField,
-                        colorBarField = colorBarField,
-                        fgTextField = fgTextField,
-                        appsTextField = appsTextField,
-                        bgTextField = bgTextField,
-                        curTotalField = curTotalField,
-                        curHighField = curHighField,
-                        curMedField = curMedField,
-                        curLowField = curLowField,
-                    )
-                }.onFailure {
-                    Log.w(TAG, "RunningServices memory reconcile skipped: ${it.javaClass.simpleName}")
+                memory.request(view) { target, snapshot ->
+                    if (!enabled || !target.isAttachedToWindow) return@request
+                    runCatching {
+                        reconcileMemoryHeader(
+                            view = target,
+                            memInfo = snapshot,
+                            stateField = stateField,
+                            adapterField = adapterField,
+                            headerField = headerField,
+                            colorBarField = colorBarField,
+                            fgTextField = fgTextField,
+                            appsTextField = appsTextField,
+                            bgTextField = bgTextField,
+                            curTotalField = curTotalField,
+                            curHighField = curHighField,
+                            curMedField = curMedField,
+                            curLowField = curLowField,
+                        )
+                    }.onFailure {
+                        Log.w(TAG, "RunningServices memory reconcile skipped: ${it.javaClass.simpleName}")
+                    }
                 }
             }
         })
@@ -521,6 +548,7 @@ internal class RunningServicesHooks {
     /** /proc/meminfo と表示中アダプター項目の合計 PSS から整合性のあるヘッダー表示へ更新する。 */
     private fun reconcileMemoryHeader(
         view: View,
+        memInfo: RunningServicesMemoryCalculator.ProcMemInfo,
         stateField: Field,
         adapterField: Field,
         headerField: Field?,
@@ -533,20 +561,19 @@ internal class RunningServicesHooks {
         curMedField: Field?,
         curLowField: Field?,
     ) {
-        val memInfo = RunningServicesMemoryCalculator.readProcMemInfo() ?: return
         val state = stateField.get(view) ?: return
         val adapter = adapterField.get(view) ?: return
-        val lock = findFieldInHierarchy(state.javaClass, "mLock")?.get(state) ?: state
+        val lock = cachedField(state.javaClass, "mLock")?.get(state) ?: state
 
         val breakdown = synchronized(lock) {
-            val showCached = findFieldInHierarchy(adapter.javaClass, "mShowBackground")
+            val showCached = cachedField(adapter.javaClass, "mShowBackground")
                 ?.getBoolean(adapter) ?: false
-            val items = findFieldInHierarchy(adapter.javaClass, "mItems")?.get(adapter) as? List<*>
+            val items = cachedField(adapter.javaClass, "mItems")?.get(adapter) as? List<*>
             val displayedBytes = sumItemSizes(items)
             val fallbackBytes = if (showCached) {
-                findFieldInHierarchy(state.javaClass, "mBackgroundProcessMemory")?.getLong(state) ?: 0L
+                cachedField(state.javaClass, "mBackgroundProcessMemory")?.getLong(state) ?: 0L
             } else {
-                findFieldInHierarchy(state.javaClass, "mServiceProcessMemory")?.getLong(state) ?: 0L
+                cachedField(state.javaClass, "mServiceProcessMemory")?.getLong(state) ?: 0L
             }
             RunningServicesMemoryCalculator.compute(
                 memInfo = memInfo,
@@ -578,8 +605,7 @@ internal class RunningServicesHooks {
         val header = headerField?.get(view) as? ViewGroup
         val titleView = header?.let { findHeaderTitleTextView(it) }
         if (titleView != null) {
-            val baseTitle = (titleView.getTag(TAG_BASE_HEADER_TITLE) as? CharSequence)
-                ?: titleView.text.also { titleView.setTag(TAG_BASE_HEADER_TITLE, it) }
+            val baseTitle = headerTitles.getOrPut(titleView) { titleView.text.toString() }
             val totalText = bidi.unicodeWrap(Formatter.formatShortFileSize(context, breakdown.totalBytes))
             val desired = "$baseTitle ($totalText)"
             if (titleView.text.toString() != desired) {
@@ -591,11 +617,9 @@ internal class RunningServicesHooks {
     private fun sumItemSizes(items: List<*>?): Long {
         if (items.isNullOrEmpty()) return 0L
         var sum = 0L
-        var sizeField: Field? = null
         for (item in items) {
             if (item == null) continue
-            val field = sizeField ?: findFieldInHierarchy(item.javaClass, "mSize")?.also { sizeField = it }
-                ?: continue
+            val field = cachedField(item.javaClass, "mSize") ?: continue
             val bytes = runCatching { field.getLong(item) }.getOrDefault(0L)
             if (bytes > 0L) sum += bytes
         }
@@ -610,31 +634,23 @@ internal class RunningServicesHooks {
         return null
     }
 
-    private fun registerObserver(hostApp: Application) {
-        val contentObserver = object : ContentObserver(main) {
-            override fun onChange(selfChange: Boolean) {
-                if (observer !== this) return
-                enabled = ConfigProvider.runningServicesFixEnabled(hostApp)
-            }
-        }
-        runCatching {
-            hostApp.contentResolver.registerContentObserver(ConfigProvider.URI, false, contentObserver)
-            observer = contentObserver
-        }
-    }
-
-    fun close() {
-        enabled = false
-        main.removeCallbacksAndMessages(null)
-        observer?.let { obs ->
-            runCatching { app?.contentResolver?.unregisterContentObserver(obs) }
-        }
-        observer = null
+    fun setEnabled(value: Boolean) {
+        if (enabled == value) return
+        enabled = value
+        if (enabled) return
+        memory.clear()
         sessions.snapshotPairs().also { sessions.clear() }.forEach { (listView, session) ->
             runCatching { detachScrollSession(listView, session) }
         }
+        headerTitles.snapshotPairs().forEach { (view, title) -> runCatching { view.text = title } }
+        headerTitles.clear()
+    }
+
+    fun close() {
+        setEnabled(false)
+        main.removeCallbacksAndMessages(null)
+        fields.clear()
         hooks.toList().also { hooks.clear() }.forEach { runCatching { it.unhook() } }
-        app = null
     }
 
     internal companion object {
@@ -642,7 +658,6 @@ internal class RunningServicesHooks {
         private const val TAG = "GalaxySettingsTools"
         private const val EXTRA_BOTTOM_DP = 24f
         private const val TAG_SCROLL_WIRED = 0x5A170001
-        private const val TAG_BASE_HEADER_TITLE = 0x5A170002
         private const val SETTINGS_ACTIVITY_CLASS = "com.android.settings.SettingsActivity"
         private const val DEFAULT_RUNNING_SERVICES_CLASS =
             "com.android.settings.applications.RunningServices"
@@ -705,5 +720,21 @@ internal class RunningServicesHooks {
             }
             return null
         }
+    }
+}
+
+/** 変更した画面を強参照せず、世代終了・無効化・画面破棄のどの経路でも一度だけ復元する。 */
+internal class ScrollChanges {
+    private val actions = ArrayList<() -> Unit>()
+
+    fun <T : Any> remember(target: T, restore: (T) -> Unit) {
+        val reference = WeakReference(target)
+        actions += { reference.get()?.let(restore) }
+    }
+
+    fun restore() {
+        val pending = actions.toList()
+        actions.clear()
+        for (action in pending.asReversed()) runCatching(action)
     }
 }

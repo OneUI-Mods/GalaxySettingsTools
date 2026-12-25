@@ -40,14 +40,36 @@ internal object AppPlaybackPolicy {
         return result
     }
 
-    /** 指定アプリ一覧のうち、現在許可されていない（ミュート中など）アプリの件数を数える。 */
-    fun countMuted(entries: Collection<Key>, modes: Map<Key, Int>): Int {
-        var muted = 0
-        val seen = HashSet<Key>(entries.size)
-        for (key in entries) {
-            if (!seen.add(key)) continue
-            if (needsEnable(modes[key])) muted++
+    /** 確認時点で判明した変更対象だけを、プロファイル別に重複を除いて固定する。 */
+    fun enableTargets(entries: Iterable<Key>, modes: Map<Key, Int>, writing: Map<Key, Int> = emptyMap()): Set<Key> =
+        entries.filterTo(linkedSetOf()) { it !in writing && needsEnable(modes[it]) }
+
+    fun countMuted(entries: Collection<Key>, modes: Map<Key, Int>): Int = enableTargets(entries, modes).size
+
+    /** 確認後に状態が変わっても、対象は増やさず許可済みと取得失敗を除いて実行する。 */
+    inline fun enableConfirmed(
+        targets: Set<Key>,
+        updated: MutableMap<Key, Int>,
+        read: (Key) -> Int,
+        enable: (Key) -> Int,
+    ): BulkEnableResult {
+        var enabled = 0
+        var failed = 0
+        var alreadyAllowed = 0
+        for (key in targets) {
+            val current = read(key)
+            val actual = if (needsEnable(current)) enable(key) else current
+            updated[key] = actual
+            when {
+                isAllowed(current) -> alreadyAllowed++
+                isAllowed(actual) -> enabled++
+                else -> failed++
+            }
         }
-        return muted
+        return BulkEnableResult(enabled, failed, alreadyAllowed)
     }
+
+    /** 書き込み完了までは再バインドや再読込があっても要求値を優先する。 */
+    fun displayedMode(key: Key, modes: Map<Key, Int>, writing: Map<Key, Int>): Int? =
+        writing[key] ?: modes[key]
 }

@@ -35,7 +35,9 @@ internal class NativeAppPlaybackList(
     private val strings = app.createPackageContext(BuildConfig.APPLICATION_ID, 0)
     private val modes = AppPlaybackModes(AppPlaybackOps(app))
     private val adapters = WeakHashMap<Any, Unit>()
-    private val headerRows = WeakHashMap<View, Any>()
+    private val headerRows = WeakHashMap<View, WeakReference<Any>>()
+    private val headerCards = WeakHashMap<View, WeakReference<View.OnClickListener>>()
+    private var closed = false
     private val hooks = mutableListOf<ModernHook.Handle>()
     private var lifecycle: Application.ActivityLifecycleCallbacks? = null
     private val preferences = app.getSharedPreferences(
@@ -144,7 +146,7 @@ internal class NativeAppPlaybackList(
             container.visibility = if (allApps.isEmpty()) View.GONE else View.VISIBLE
             titleView.text = strings.getText(R.string.app_playback_enable_all)
             val summaryView = ensureSummaryView(titleView)
-            val mutedCount = modes.countMuted(allApps)
+            val mutedCount = modes.enableTargets(allApps).size
             val busy = modes.isBulkWriting()
             summaryView?.text = when {
                 busy -> strings.getText(R.string.app_playback_enabling_all)
@@ -153,16 +155,19 @@ internal class NativeAppPlaybackList(
             }
             card.isEnabled = !busy
             card.alpha = if (busy) 0.5f else 1.0f
-            card.setOnClickListener {
-                if (modes.isBulkWriting()) return@setOnClickListener
-                val hostActivity = parent.get(adapterObj)?.let { activity.invoke(it) as? Activity } ?: return@setOnClickListener
-                if (hostActivity.isFinishing || hostActivity.isDestroyed) return@setOnClickListener
-                val currentApps = collectApps(adapterObj)
-                if (currentApps.isEmpty()) return@setOnClickListener
-                val muted = modes.countMuted(currentApps)
+            val adapterRef = WeakReference(adapterObj)
+            val listener = View.OnClickListener {
+                if (closed || modes.isBulkWriting()) return@OnClickListener
+                val currentAdapter = adapterRef.get() ?: return@OnClickListener
+                val hostActivity = parent.get(currentAdapter)?.let { activity.invoke(it) as? Activity } ?: return@OnClickListener
+                if (hostActivity.isFinishing || hostActivity.isDestroyed) return@OnClickListener
+                val currentApps = collectApps(currentAdapter)
+                if (currentApps.isEmpty()) return@OnClickListener
+                val targets = modes.enableTargets(currentApps)
+                val muted = targets.size
                 if (muted == 0) {
                     Toast.makeText(hostActivity, strings.getText(R.string.app_playback_all_already_enabled), Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
+                    return@OnClickListener
                 }
                 runCatching {
                     // SecSettings 側の AppCompat AlertDialog.Builder は R8 で CharSequence 版メソッドが削除されうるため、
@@ -172,7 +177,7 @@ internal class NativeAppPlaybackList(
                         .setMessage(strings.getString(R.string.app_playback_enable_all_confirm, muted))
                         .setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(strings.getText(R.string.app_playback_enable_all_action)) { _, _ ->
-                            modes.enableAll(currentApps) { result ->
+                            modes.enableAll(targets) { result ->
                                 if (hostActivity.isFinishing || hostActivity.isDestroyed) return@enableAll
                                 val toastText = when {
                                     result.failedCount > 0 -> strings.getString(
@@ -195,11 +200,16 @@ internal class NativeAppPlaybackList(
                     HookEntry.log("APP_PLAYBACK_BULK_DIALOG ${it.javaClass.simpleName}: ${it.message}")
                 }
             }
+            headerCards[card] = WeakReference(listener)
+            card.setOnClickListener(listener)
         }
 
         modes.onStateChanged = {
             headerRows.snapshotPairs().forEach { (rowView, adapterObj) ->
-                if (rowView.isAttachedToWindow) renderEnableAllHeader(rowView, adapterObj)
+                if (!closed && rowView.isAttachedToWindow) {
+                    runCatching { adapterObj.get()?.let { renderEnableAllHeader(rowView, it) } }
+                        .onFailure { HookEntry.log("APP_PLAYBACK_HEADER ${it.javaClass.simpleName}") }
+                }
             }
         }
 
@@ -212,12 +222,13 @@ internal class NativeAppPlaybackList(
         val createView = screen.method("onCreateView", LayoutInflater::class.java, ViewGroup::class.java, Bundle::class.java)
         val profilePage = loader.loadClass(PROFILE_FRAGMENT)
         val getFragments = profilePage.method("getFragments")
-        val tabsView = profilePage.superclass.method(
+        val tabsView = requireNotNull(profilePage.superclass).method(
             "onCreateView", LayoutInflater::class.java, ViewGroup::class.java, Bundle::class.java,
         )
         val bool = Boolean::class.javaPrimitiveType!!
-        val expandBar = loader.loadClass("com.google.android.material.appbar.AppBarLayout")
-            .method("setExpanded", bool, bool, bool)
+        val expandBar = runCatching {
+            loader.loadClass("com.google.android.material.appbar.AppBarLayout").method("setExpanded", bool, bool, bool)
+        }.getOrNull()
         val createHolder = adapter.method("onCreateViewHolder", ViewGroup::class.java, Int::class.javaPrimitiveType!!)
         val bindHolder = adapter.method("onBindViewHolder", viewHolder, Int::class.javaPrimitiveType!!)
         val rebuildComplete = adapter.method("onRebuildComplete", java.util.ArrayList::class.java)
@@ -249,9 +260,12 @@ internal class NativeAppPlaybackList(
             val host = activity.invoke(target) as? Activity ?: return@after
             if (!matches(host)) return@after
             val content = call.getResult() as? View ?: return@after
+            if (expandBar == null) return@after
             content.post {
-                if (content.isAttachedToWindow && !host.isFinishing && !host.isDestroyed) {
-                    host.findViewById<View>(ids.getValue("app_bar"))?.let { expandBar.invoke(it, true, false, true) }
+                if (!closed && content.isAttachedToWindow && !host.isFinishing && !host.isDestroyed) {
+                    runCatching {
+                        host.findViewById<View>(ids.getValue("app_bar"))?.let { expandBar.invoke(it, true, false, true) }
+                    }.onFailure { HookEntry.log("APP_PLAYBACK_EXPAND_SKIPPED ${it.javaClass.simpleName}") }
                 }
             }
         }
@@ -285,7 +299,7 @@ internal class NativeAppPlaybackList(
             val allApps = collectApps(targetAdapter)
             if (allApps.isNotEmpty()) modes.preload(allApps)
             headerRows.snapshotPairs().forEach { (rowView, adapterObj) ->
-                if (adapterObj === targetAdapter && rowView.isAttachedToWindow) {
+                if (adapterObj.get() === targetAdapter && rowView.isAttachedToWindow) {
                     renderEnableAllHeader(rowView, targetAdapter)
                 }
             }
@@ -297,7 +311,7 @@ internal class NativeAppPlaybackList(
             val row = call.getResult()?.let { itemView.get(it) as? View } ?: return@after
             when (type) {
                 4 -> {
-                    headerRows[row] = targetAdapter
+                    headerRows[row] = WeakReference(targetAdapter)
                     renderEnableAllHeader(row, targetAdapter)
                 }
                 5, 9 -> Unit
@@ -311,7 +325,7 @@ internal class NativeAppPlaybackList(
             val viewType = itemViewTypeField?.getInt(vh) ?: (getItemViewType?.invoke(vh) as? Int)
             if (holder.isInstance(vh) && viewType == 4) {
                 val row = itemView.get(vh) as? View ?: return@after
-                headerRows[row] = targetAdapter
+                headerRows[row] = WeakReference(targetAdapter)
                 renderEnableAllHeader(row, targetAdapter)
             }
         }
@@ -424,7 +438,12 @@ internal class NativeAppPlaybackList(
     }
 
     fun close() {
-        hooks.asReversed().forEach(ModernHook.Handle::unhook)
+        closed = true
+        headerCards.snapshotPairs().forEach { (card, listener) ->
+            if (listener.get() != null) card.setOnClickListener(null)
+        }
+        headerCards.clear()
+        hooks.asReversed().forEach { runCatching { it.unhook() } }
         hooks.clear()
         lifecycle?.let(app::unregisterActivityLifecycleCallbacks)
         lifecycle = null

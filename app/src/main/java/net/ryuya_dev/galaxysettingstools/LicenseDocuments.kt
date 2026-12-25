@@ -116,7 +116,7 @@ class LicenseDocumentsActivity : AppCompatActivity() {
             val hasLibraries = filterLibraries(term)
             empty.isVisible = !hasApp && !hasLibraries
         }
-        if (entries.size >= 4) {
+        if (entries.size >= 3) {
             layoutInflater.inflate(R.layout.license_search, content, true)
             val search = content.requireViewById<EditText>(R.id.license_search)
             search.setText(query)

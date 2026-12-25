@@ -165,4 +165,64 @@ class RunningServicesScrollPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun restorationRevertsNestedClippingPaddingAndAppBarOnlyOnce() {
+        class Screen(var bottom: Int, var clipped: Boolean, var expanded: Boolean)
+        val list = Screen(24, true, false)
+        val parent = Screen(0, false, false)
+        val appBar = Screen(0, false, true)
+        val changes = ScrollChanges()
+        val bottom = list.bottom
+        changes.remember(list) { it.bottom = bottom }
+        for (view in listOf(list, parent)) {
+            val clip = view.clipped
+            changes.remember(view) { it.clipped = clip }
+            view.clipped = false
+        }
+        changes.remember(appBar) { it.expanded = true }
+        changes.remember(parent) { error("無効なビュー") }
+        list.bottom = 240
+        appBar.expanded = false
+        changes.restore()
+        assertEquals(24, list.bottom)
+        assertTrue(list.clipped)
+        assertFalse(parent.clipped)
+        assertTrue(appBar.expanded)
+        list.bottom = 48
+        changes.restore()
+        assertEquals(48, list.bottom)
+    }
+
+    private class Bar(var isExpanded: Boolean) {
+        fun getTotalScrollRange() = 240
+    }
+
+    private class Host(val bar: Bar, var isExtendedAppBarDisabled: Boolean) {
+        fun disableExtendedAppBar(value: Boolean) {
+            isExtendedAppBarDisabled = value
+            bar.isExpanded = !value
+        }
+    }
+
+    @Test
+    fun appBarRestoresBothExtensionAndExpansionIncludingInitiallyCollapsedState() {
+        val disable = Host::class.java.getDeclaredMethod("disableExtendedAppBar", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        val access = RunningServicesHooks.AppBarAccess(Bar::class.java, Host::class.java, disable)
+        for (expanded in listOf(true, false)) {
+            for (disabled in listOf(true, false)) {
+                val bar = Bar(expanded)
+                val host = Host(bar, disabled)
+                val changes = ScrollChanges()
+                assertEquals(240, access.totalRange(bar))
+                access.collapse(changes, host, bar, 240)
+                assertTrue(host.isExtendedAppBarDisabled)
+                assertFalse(bar.isExpanded)
+                changes.restore()
+                assertEquals(disabled, host.isExtendedAppBarDisabled)
+                assertEquals(expanded, bar.isExpanded)
+            }
+        }
+    }
 }

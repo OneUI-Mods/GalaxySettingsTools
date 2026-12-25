@@ -4,11 +4,8 @@ import android.app.Activity
 import android.app.Application
 import android.app.Application.ActivityLifecycleCallbacks
 import android.content.Context
-import android.database.ContentObserver
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import dev.ryuya.xposedkit.snapshotValues
 import net.ryuya_dev.galaxysettingstools.compat.DexSymbols
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
@@ -31,13 +28,12 @@ class DeveloperAnimationHooks {
     private val bindings: MutableMap<Any?, DeveloperAnimationHooks.Binding?> =
         WeakHashMap<Any?, DeveloperAnimationHooks.Binding?>()
     private val hooks: MutableList<ModernHook.Handle?> = ArrayList<ModernHook.Handle?>()
-    private val main: Handler = Handler(Looper.getMainLooper())
     private var context: Context? = null
     private var enabled: Boolean = false
     private var waitingForConfig = false
     private var failed: Boolean = false
     private var dialog: AnimationScaleDialog? = null
-    private var configObserver: ContentObserver? = null
+    private var retryConfig: (() -> Unit)? = null
     private var activityCallbacks: ActivityLifecycleCallbacks? = null
     private var resolvedUpdateMethods: List<String> = UPDATE?.filterNotNull().orEmpty()
 
@@ -69,12 +65,7 @@ class DeveloperAnimationHooks {
     }
 
     private fun releaseListeners() {
-        main.removeCallbacksAndMessages(null)
-        configObserver?.let { observer ->
-            configObserver = null
-            runCatching { context?.contentResolver?.unregisterContentObserver(observer) }
-                .onFailure { HookEntry.log("ANIMATION_EDITOR_RETIRE $it") }
-        }
+        retryConfig = null
         activityCallbacks?.let { callbacks ->
             activityCallbacks = null
             runCatching { (context as? Application)?.unregisterActivityLifecycleCallbacks(callbacks) }
@@ -133,7 +124,7 @@ class DeveloperAnimationHooks {
                                     val owner = call.thisObject ?: return
                                     val item = selected.get(owner) ?: return
                                     if (DeveloperAnimationHooks.KEYS!![index] != access.key.invoke(item)) return
-                                    if (configObserver == null) startConfig(context)
+                                    if (activityCallbacks == null) startCallbacks(context)
                                     if (failed) return
                                     val binding = bindings[item]?.takeIf { it.controller.get() === owner }
                                         ?: Binding(item, owner, index, manager, read, changed, update, access)
@@ -188,12 +179,12 @@ class DeveloperAnimationHooks {
         }
     }
 
-    private fun startConfig(context: Application) {
+    private fun startCallbacks(context: Application) {
         val callbacks = object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityResumed(activity: Activity) {
-                if (waitingForConfig) readConfig()
+                if (waitingForConfig) retryConfig?.invoke()
             }
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivityStopped(activity: Activity) = closeDialog()
@@ -202,12 +193,7 @@ class DeveloperAnimationHooks {
         }
         context.registerActivityLifecycleCallbacks(callbacks)
         activityCallbacks = callbacks
-        val observer = object : ContentObserver(main) {
-            override fun onChange(self: Boolean) = readConfig()
-        }
-        context.contentResolver.registerContentObserver(ConfigProvider.URI, false, observer)
-        configObserver = observer
-        readConfig()
+        if (waitingForConfig) retryConfig?.invoke()
     }
 
     private fun closeDialog() {
@@ -216,18 +202,19 @@ class DeveloperAnimationHooks {
         runCatching { current.dismiss() }.onFailure { HookEntry.log("ANIMATION_EDITOR_RETIRE $it") }
     }
 
-    private fun readConfig() {
+    internal fun observeConfigRetry(retry: () -> Unit) {
+        retryConfig = retry
+    }
+
+    internal fun applyConfig(selected: Boolean?) {
         if (failed) return
         val host = context ?: return
-        val selected = try {
-            ConfigProvider.animationEnabled(host)
-        } catch (error: Exception) {
-            // APK 更新中にプロバイダーが一時的に消えた場合はフックを維持し、設定変更通知か画面復帰時に再試行する。
+        if (selected == null) {
+            // 更新中にプロバイダーが消えた場合は、変更通知または画面復帰で再試行する。
             enabled = false
             waitingForConfig = true
             closeDialog()
-            HostStatus.report(host, "WAITING", "Animation editor configuration: ${error.message ?: error.javaClass.simpleName}")
-            HookEntry.log("ANIMATION_EDITOR_CONFIG_UNAVAILABLE $error")
+            HostStatus.report(host, "WAITING", "Configuration unavailable")
             return
         }
         val changed = enabled != selected

@@ -56,4 +56,14 @@ class StockSizeScanTest {
         assertFalse(StockSizeScan.executeSafely(executor, { false }) {})
         assertEquals(1, executor.submissions)
     }
+
+    @Test
+    fun callbackFailureCancelsLaterDeliveryEvenIfRecoveryThrows() {
+        val job = StockSizeScan.Job()
+        var fallbacks = 0
+        job.deliver({ fallbacks++; error("復元失敗") }) { throw ReflectiveOperationException() }
+        job.deliver({ fallbacks++ }) { fallbacks++ }
+        assertTrue(job.cancelled.get())
+        assertEquals(1, fallbacks)
+    }
 }

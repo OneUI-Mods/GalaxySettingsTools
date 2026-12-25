@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
         }
         val sound = requireViewById<View>(R.id.open_sound)
         if (Build.VERSION.SDK_INT < 37) {
-            sound.visibility = View.GONE
+            requireViewById<View>(R.id.app_playback_card).visibility = View.GONE
             requireViewById<TextView>(R.id.host_setup).setText(R.string.module_note_settings_only)
         } else {
             sound.setOnClickListener { startActivity(Intent(Settings.ACTION_SOUND_SETTINGS)) }
@@ -161,10 +161,19 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.crash_guard_reset_confirm)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.crash_guard_reset_action) { _, _ ->
-                ConfigProvider.resetCrashGuard(this)
-                renderedState = null
-                updateStatus()
-                Snackbar.make(anchor, R.string.crash_guard_reset_done, Snackbar.LENGTH_LONG).show()
+                val reset = requireViewById<View>(R.id.reset_crash_guard)
+                reset.isEnabled = false
+                val app = applicationContext
+                Thread({
+                    val saved = runCatching { ConfigProvider.resetCrashGuard(app) }.getOrDefault(false)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        reset.isEnabled = true
+                        updateStatus()
+                        val message = if (saved) R.string.crash_guard_reset_done else R.string.animation_scale_failed
+                        Snackbar.make(anchor, message, Snackbar.LENGTH_LONG).show()
+                    }
+                }, "SettingsToolsReset").start()
             }
             .show()
     }

@@ -59,13 +59,19 @@ class ConfigProvider : ContentProvider() {
             val appContext = requireNotNull(context)
             val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             return when (method) {
-                METHOD_GUARD_STATE -> Bundle().apply {
-                    putLong(GUARD_RESET_EPOCH, prefs.getLong(GUARD_RESET_EPOCH, 0L))
+                METHOD_GUARD_STATE -> synchronized(guardResetLock) {
+                    Bundle().apply { putLong(GUARD_RESET_EPOCH, prefs.getLong(GUARD_RESET_EPOCH, 0L)) }
                 }
                 METHOD_GUARD_BLOCKED -> {
                     val process = normalizeHostProcess(extras?.getString(GUARD_BLOCKED_PROCESS), callerPkg)
                     val count = bootCount(appContext)
                     synchronized(guardResetLock) {
+                        // 起動時の判定後に解除された場合、遅れて届いた停止報告で上書きしない。
+                        if (extras?.containsKey(GUARD_RESET_EPOCH) == true &&
+                            StartupPolicy.shouldResetBlockForEpoch(
+                                extras.getLong(GUARD_RESET_EPOCH), prefs.getLong(GUARD_RESET_EPOCH, 0L),
+                            )
+                        ) return Bundle.EMPTY
                         val edit = prefs.edit()
                             .putBoolean(guardBlockedKey(process), true)
                             .putInt(guardBlockedBootKey(process), count)
@@ -283,12 +289,6 @@ class ConfigProvider : ContentProvider() {
             if (changed) context.contentResolver.notifyChange(URI, null)
         }
 
-        /** 設定アプリ側からバッテリー詳細表示機能の有効状態を読み取る。 */
-        fun batteryHealthInfoEnabled(context: Context): Boolean {
-            val reply = runCatching { callProvider(context, "read") }.getOrNull() ?: return true
-            return reply.getBoolean(BATTERY_HEALTH_INFO, true)
-        }
-
         /** 実行中のサービスのメモリ集計・スクロール修正トグルを保存し変更を通知する。 */
         fun saveRunningServicesFix(context: Context, enabled: Boolean) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -304,33 +304,48 @@ class ConfigProvider : ContentProvider() {
             if (changed) context.contentResolver.notifyChange(URI, null)
         }
 
-        /** 設定アプリ側から実行中のサービス修正機能の有効状態を読み取る。 */
-        fun runningServicesFixEnabled(context: Context): Boolean {
-            val reply = runCatching { callProvider(context, "read") }.getOrNull() ?: return true
-            return reply.getBoolean(RUNNING_SERVICES_FIX, true)
-        }
         private val OLD: Uri by lazy { Uri.parse("content://net.ryuya_dev.oneuihometweaks.config/modes") }
 
-        /** GUI からクラッシュ保護解除エポックを同期保存し、待機中・ブロック中の全ホストへ即時通知する。 */
-        fun resetCrashGuard(context: Context): Long {
+        /** 保存の成功を確認してから待機中のホストに通知する。 */
+        fun resetCrashGuard(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val nextEpoch = synchronized(guardResetLock) {
-                val prev = prefs.getLong(GUARD_RESET_EPOCH, 0L)
-                val next = maxOf(System.currentTimeMillis(), prev + 1L)
-                val edit = prefs.edit()
-                    .putLong(GUARD_RESET_EPOCH, next)
-                    .putBoolean(GUARD_BLOCKED, false)
-                    .remove(GUARD_BLOCKED_PROCESS)
-                    .remove(GUARD_BLOCKED_BOOT)
-                for (host in TRACKED_HOSTS) {
-                    edit.putBoolean(guardBlockedKey(host), false)
-                    edit.remove(guardBlockedBootKey(host))
-                }
-                edit.commit()
-                next
-            }
+            if (!saveGuardReset(prefs, System.currentTimeMillis())) return false
             context.contentResolver.notifyChange(URI, null)
-            return nextEpoch
+            return true
+        }
+
+        internal fun saveGuardReset(prefs: SharedPreferences, now: Long): Boolean = synchronized(guardResetLock) {
+            val previous = prefs.all
+            val next = maxOf(now, prefs.getLong(GUARD_RESET_EPOCH, 0L) + 1L)
+            val edit = prefs.edit()
+                .putLong(GUARD_RESET_EPOCH, next)
+                .putBoolean(GUARD_BLOCKED, false)
+                .remove(GUARD_BLOCKED_PROCESS)
+                .remove(GUARD_BLOCKED_BOOT)
+            for (host in TRACKED_HOSTS) {
+                edit.putBoolean(guardBlockedKey(host), false)
+                edit.remove(guardBlockedBootKey(host))
+            }
+            if (runCatching { edit.commit() }.getOrDefault(false)) return@synchronized true
+
+            // commit が失敗してもメモリ上の値は変わるため、解除対象だけ元へ戻す。
+            val restore = prefs.edit()
+            val keys = mutableListOf(GUARD_RESET_EPOCH, GUARD_BLOCKED, GUARD_BLOCKED_PROCESS, GUARD_BLOCKED_BOOT)
+            for (host in TRACKED_HOSTS) {
+                keys += guardBlockedKey(host)
+                keys += guardBlockedBootKey(host)
+            }
+            for (key in keys) {
+                when (val value = previous[key]) {
+                    is Boolean -> restore.putBoolean(key, value)
+                    is Int -> restore.putInt(key, value)
+                    is Long -> restore.putLong(key, value)
+                    is String -> restore.putString(key, value)
+                    else -> restore.remove(key)
+                }
+            }
+            restore.apply()
+            false
         }
 
         /** ホスト側から最新のクラッシュ保護解除エポックを取得する。 */
@@ -339,13 +354,16 @@ class ConfigProvider : ContentProvider() {
         }.getOrDefault(0L)
 
         /** ブロック状態に入ったホストプロセスをマネージャーへ通知する。 */
-        fun reportGuardBlocked(context: Context, process: String) {
+        fun reportGuardBlocked(context: Context, process: String, resetEpoch: Long) {
             runCatching {
                 callProvider(
                     context,
                     METHOD_GUARD_BLOCKED,
                     null,
-                    Bundle().apply { putString(GUARD_BLOCKED_PROCESS, process) },
+                    Bundle().apply {
+                        putString(GUARD_BLOCKED_PROCESS, process)
+                        putLong(GUARD_RESET_EPOCH, resetEpoch)
+                    },
                 )
             }
         }
@@ -377,9 +395,18 @@ class ConfigProvider : ContentProvider() {
         fun callDexCache(context: Context, method: String, extras: Bundle): Bundle? =
             runCatching { callProvider(context, method, null, extras) }.getOrNull()
 
-        fun animationEnabled(context: Context): Boolean {
+        /** 変更通知ごとに一度だけ取得し、三つのフックで同じ設定を使う。 */
+        internal fun readSettings(context: Context): HostSettings? = runCatching {
+            val reply = callProvider(context, "read") ?: return null
+            HostSettings(
+                animation = animationEnabled(context, reply),
+                battery = reply.getBoolean(BATTERY_HEALTH_INFO, true),
+                services = reply.getBoolean(RUNNING_SERVICES_FIX, true),
+            )
+        }.getOrNull()
+
+        private fun animationEnabled(context: Context, reply: Bundle): Boolean {
             val resolver = context.contentResolver
-            val reply = requireNotNull(callProvider(context, "read"))
             if (reply.getBoolean("configured")) return reply.getBoolean("enabled")
             val migrated = runCatching {
                 resolver.query(OLD, null, null, null, null)?.use { cursor ->
@@ -395,6 +422,8 @@ class ConfigProvider : ContentProvider() {
         }
     }
 }
+
+internal data class HostSettings(val animation: Boolean, val battery: Boolean, val services: Boolean)
 
 internal object HostStatus {
     fun report(context: Context?, state: String?, detail: String?) {

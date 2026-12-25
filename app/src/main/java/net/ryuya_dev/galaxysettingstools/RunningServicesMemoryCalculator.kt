@@ -1,6 +1,9 @@
 package net.ryuya_dev.galaxysettingstools
 
+import dev.ryuya.xposedkit.snapshotPairs
 import java.io.File
+import java.util.WeakHashMap
+import java.util.concurrent.Executor
 import kotlin.math.roundToInt
 
 /**
@@ -49,6 +52,51 @@ internal object RunningServicesMemoryCalculator {
         if (!file.isFile || !file.canRead()) return@runCatching null
         parseProcMemInfo(file.readText())
     }.getOrNull()
+
+    /** メイン側の更新要求をまとめ、短時間の再描画では直前の測定値を再利用する。 */
+    internal class Snapshots<T : Any>(
+        private val worker: Executor,
+        private val post: (() -> Unit) -> Unit,
+        private val clock: () -> Long,
+        private val read: () -> ProcMemInfo? = { readProcMemInfo() },
+    ) {
+        private var current: ProcMemInfo? = null
+        private var sampledAt = 0L
+        private var reading = false
+        private var generation = 0L
+        private val waiting = WeakHashMap<T, (T, ProcMemInfo) -> Unit>()
+
+        fun request(target: T, render: (T, ProcMemInfo) -> Unit) {
+            val latest = current
+            if (latest != null && clock() - sampledAt in 0L until 1_000L) {
+                render(target, latest)
+                return
+            }
+            waiting[target] = render
+            if (reading) return
+            reading = true
+            val request = generation
+            worker.execute {
+                val snapshot = read()
+                post {
+                    if (generation != request) return@post
+                    reading = false
+                    current = snapshot
+                    sampledAt = clock()
+                    val pending = waiting.snapshotPairs()
+                    waiting.clear()
+                    if (snapshot != null) pending.forEach { (view, update) -> update(view, snapshot) }
+                }
+            }
+        }
+
+        fun clear() {
+            generation++
+            current = null
+            reading = false
+            waiting.clear()
+        }
+    }
 
     /** /proc/meminfo のテキストを解析する。 */
     internal fun parseProcMemInfo(text: String): ProcMemInfo? {

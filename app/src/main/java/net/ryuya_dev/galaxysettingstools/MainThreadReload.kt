@@ -6,15 +6,19 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Invoke teardown on the owner thread, or decline before teardown starts. */
+/** メインスレッドで世代を終了する。処理開始前のタイムアウト時のみ中止する。 */
 internal object MainThreadReload {
     fun run(main: Handler, retire: () -> Boolean): Boolean {
         if (Looper.myLooper() === main.looper) return retire()
+        return runPosted({ main.post(it) }, 750L, retire)
+    }
+
+    internal fun runPosted(post: (() -> Unit) -> Boolean, timeoutMs: Long, retire: () -> Boolean): Boolean {
         val state = AtomicInteger(WAITING)
         val complete = CountDownLatch(1)
         var result = false
         var failure: Throwable? = null
-        if (!main.post {
+        if (!post {
                 if (!state.compareAndSet(WAITING, RUNNING)) return@post
                 try {
                     result = retire()
@@ -27,14 +31,14 @@ internal object MainThreadReload {
         var interrupted = false
         try {
             val completed = try {
-                complete.await(750, TimeUnit.MILLISECONDS)
+                complete.await(timeoutMs, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 interrupted = true
                 false
             }
             if (!completed) {
                 if (state.compareAndSet(WAITING, CANCELLED)) return false
-                // Once teardown starts, reporting cancellation would leave the old code disabled.
+                // 終了処理開始後は旧世代を無効化したまま中止しないよう、完了を待つ。
                 while (complete.count != 0L) {
                     try {
                         complete.await()
@@ -50,7 +54,38 @@ internal object MainThreadReload {
         }
     }
 
+    /** 旧世代の終了後は待機期限を過ぎても、有効な世代の再接続を一度だけ予約する。 */
+    fun reconnect(
+        runNow: (() -> Boolean) -> Boolean,
+        post: (() -> Unit) -> Boolean,
+        isCurrent: () -> Boolean,
+        connect: () -> Unit,
+    ): Boolean {
+        if (runNow {
+                if (isCurrent()) connect()
+                true
+            }) return true
+        return isCurrent() && post { if (isCurrent()) connect() }
+    }
+
     private const val WAITING = 0
     private const val RUNNING = 1
     private const val CANCELLED = 2
+}
+
+/** 世代間ではホスト由来の配列と基本型だけを渡す。負の期限はまだ正常確認を予約していない状態。 */
+internal class ReloadState(
+    val views: Array<*> = emptyArray<Any>(),
+    val healthAt: Long = -1L,
+    val attemptRecorded: Boolean = healthAt >= 0L,
+) {
+    fun save(host: Any, loader: ClassLoader): Array<Any> =
+        arrayOf(host, loader, views, healthAt, attemptRecorded)
+
+    companion object {
+        fun restore(saved: Array<*>): ReloadState {
+            val deadline = saved[3] as Long
+            return ReloadState(saved[2] as Array<*>, deadline, saved.getOrNull(4) as? Boolean ?: (deadline >= 0L))
+        }
+    }
 }

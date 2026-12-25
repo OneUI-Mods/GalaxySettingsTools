@@ -137,10 +137,7 @@ internal object SettingsDexResolvers {
      * キャッシュミスした機能がある場合のみ単一の DexKitBridge でバックグラウンド解析・保存する。
      */
     fun prepareAll(context: Context, includeExtended: Boolean, controllerSimpleNames: List<String>) {
-        val apkPath = context.applicationInfo.sourceDir
-        val missing = DexFeatureCache.prefetch(context, apkPath, featureNames(includeExtended))
-        if (missing.isEmpty()) return
-        DexFeatureCache.withLazyBridge(apkPath) {
+        DexFeatureCache.prepare(context, featureNames(includeExtended)) { missing ->
             if (FEATURE_DEVELOPER_ANIMATION in missing) resolveDeveloperAnimation(context, controllerSimpleNames)
             if (FEATURE_BATTERY_HEALTH_INFO in missing) resolveBatteryHealthInfo(context)
             if (FEATURE_RUNNING_SERVICES_FIX in missing) resolveRunningServices(context)

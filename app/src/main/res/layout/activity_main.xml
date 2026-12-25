@@ -33,7 +33,7 @@
             android:paddingEnd="16dp"
             android:paddingBottom="24dp">
 
-            <!-- Connection status: glanceable, announced on change -->
+            <!-- 接続状況の変更を読み上げる -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/host_card"
                 style="?attr/materialCardViewFilledStyle"
@@ -74,7 +74,7 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Section: animation scales -->
+            <!-- アニメーション倍率 -->
             <com.google.android.material.card.MaterialCardView
                 style="?attr/materialCardViewFilledStyle"
                 android:layout_width="match_parent"
@@ -124,8 +124,9 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Section: app audio playback -->
+            <!-- アプリごとの音声再生 -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/app_playback_card"
                 style="?attr/materialCardViewFilledStyle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -170,7 +171,7 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Section: battery health details -->
+            <!-- バッテリー詳細情報 -->
             <com.google.android.material.card.MaterialCardView
                 style="?attr/materialCardViewFilledStyle"
                 android:layout_width="match_parent"
@@ -220,7 +221,7 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Section: running services memory & scroll fix -->
+            <!-- 実行中のサービスのメモリ集計とスクロール修正 -->
             <com.google.android.material.card.MaterialCardView
                 style="?attr/materialCardViewFilledStyle"
                 android:layout_width="match_parent"
@@ -270,7 +271,7 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Section: crash guard recovery -->
+            <!-- クラッシュ保護の解除 -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/crash_guard_card"
                 style="?attr/materialCardViewFilledStyle"

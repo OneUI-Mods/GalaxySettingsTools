@@ -46,7 +46,7 @@ internal object DexFeatureCache {
     )
 
     /** 同一起動内で複数機能が初回ミスした場合にのみ DexKitBridge を遅延共有するスコープ。 */
-    private class LazyBridge(val apkPath: String) : AutoCloseable {
+    private class LazyBridge(val apkPath: String, val batchMisses: Set<String>) : AutoCloseable {
         private var bridge: DexKitBridge? = null
 
         fun obtain(): DexKitBridge {
@@ -67,14 +67,25 @@ internal object DexFeatureCache {
         }
     }
 
-    // 同一プロセス内のホットリロードでも IPC 往復を省くメモリキャッシュ
-    private val memory = ConcurrentHashMap<String, CachedEntry>()
+    /** 同じホスト世代では APK のメタデータと機能名ごとの結果を再利用する。 */
+    private class Host(
+        val packageName: String?,
+        val apk: File,
+        val version: Long,
+        val suffix: String,
+    ) {
+        val memory = ConcurrentHashMap<String, CachedEntry>()
+        fun key(feature: String) = feature + suffix
+    }
+
+    @Volatile private var host: Host? = null
     private val activeBridge = ThreadLocal<LazyBridge>()
     @Volatile private var moduleInfo: ApplicationInfo? = null
     @Volatile private var nativeLoaded = false
 
     /** モジュール自身の APK 情報を登録し、フック先プロセス内でも libdexkit.so をロード可能にする。 */
     fun configureModule(info: ApplicationInfo) {
+        clearMemoryCache()
         moduleInfo = info
     }
 
@@ -95,12 +106,9 @@ internal object DexFeatureCache {
     }
 
     /** 同一 APK に対する複数機能の初期化中、キャッシュミス時のみ DexKitBridge を遅延共有する。 */
-    fun <T> withLazyBridge(apkPath: String?, block: () -> T): T {
-        val file = apkPath?.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile && it.canRead() }
-            ?: return block()
+    private fun withLazyBridge(apk: File, misses: Set<String>, block: () -> Unit) {
         val previous = activeBridge.get()
-        if (previous != null && previous.apkPath == file.path) return block()
-        val current = LazyBridge(file.path)
+        val current = LazyBridge(apk.path, misses)
         activeBridge.set(current)
         return try {
             block()
@@ -152,7 +160,16 @@ internal object DexFeatureCache {
         return "$feature|$schemaVersion|$moduleVersion|$sdkInt|$fingerprint|$hostVersionCode|$hostLastUpdateTime|$normalizedApks"
     }
 
-    private fun buildKeyForHost(context: Context?, apk: File, feature: String): String {
+    private fun cachedHost(context: Context?, apkPath: String?): Host? =
+        host?.takeIf { it.apk.path == apkPath && it.packageName == context?.packageName }
+
+    fun hostVersion(context: Context): Long = cachedHost(context, context.applicationInfo.sourceDir)?.version ?: 0L
+
+    private fun prepareHost(context: Context?, apkPath: String?): Host? {
+        cachedHost(context, apkPath)?.let { return it }
+        if (isMainThread() || apkPath.isNullOrEmpty()) return null
+        val apk = File(apkPath)
+        if (!apk.isFile || !apk.canRead()) return null
         val pkgInfo = context?.let {
             runCatching { it.packageManager.getPackageInfo(it.packageName, 0) }.getOrNull()
         }
@@ -170,8 +187,8 @@ internal object DexFeatureCache {
             val file = File(path)
             "${file.path}:${file.length()}:${file.lastModified()}"
         }
-        return buildKey(
-            feature = feature,
+        val suffix = buildKey(
+            feature = "",
             schemaVersion = SCHEMA_VERSION,
             moduleVersion = BuildConfig.VERSION_CODE,
             sdkInt = Build.VERSION.SDK_INT,
@@ -180,49 +197,37 @@ internal object DexFeatureCache {
             hostLastUpdateTime = hostLastUpdateTime,
             apkSpecs = apkSpecs,
         )
+        return Host(context?.packageName, apk, hostVersionCode, suffix).also { host = it }
     }
 
     /** テストやリセット時にインメモリキャッシュを初期化する。 */
     internal fun clearMemoryCache() {
-        memory.clear()
+        host = null
     }
 
-    /** 指定した全機能のキャッシュが既にインメモリにロードされているかを返す。 */
-    fun hasAllInMemory(context: Context?, apkPath: String?, features: Collection<String>): Boolean {
-        val apk = apkPath?.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile && it.canRead() }
-            ?: return false
-        return features.all { feature ->
-            memory.containsKey(buildKeyForHost(context, apk, feature))
-        }
+    /** ファイルやパッケージマネージャーへ問い合わせずに準備済みかを判定する。 */
+    fun hasAllInMemory(context: Context, apkPath: String?, features: Collection<String>): Boolean {
+        val prepared = cachedHost(context, apkPath) ?: return false
+        return features.all(prepared.memory::containsKey)
     }
 
-    /**
-     * 複数機能の永続キャッシュを 1 回のバッチ Binder IPC で一括プリフェッチしてインメモリへ格納する。
-     * キャッシュ未ヒットだった機能名の集合を返す。
-     */
-    fun prefetch(context: Context?, apkPath: String?, features: Collection<String>): Set<String> {
-        val apk = apkPath?.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile && it.canRead() }
-            ?: return features.toSet()
-        val missingByFeature = linkedMapOf<String, String>()
-        for (feature in features) {
-            val key = buildKeyForHost(context, apk, feature)
-            if (!memory.containsKey(key)) {
-                missingByFeature[feature] = key
-            }
-        }
-        if (missingByFeature.isEmpty() || context == null) return missingByFeature.keys.toSet()
+    /** バッチ応答が正常なときだけ、明示的に問い合わせた未登録キーを再照会から除く。 */
+    internal fun batchMisses(requested: Collection<String>, loaded: Map<String, CachedEntry>?): Set<String> =
+        if (loaded == null) emptySet() else requested.filterTo(hashSetOf()) { it !in loaded }
 
-        val loaded = readRemoteBatch(context, missingByFeature.values.toList())
-        val stillMissing = linkedSetOf<String>()
-        for ((feature, key) in missingByFeature) {
-            val entry = loaded[key]
-            if (entry != null) {
-                memory[key] = entry
-            } else {
-                stillMissing += feature
-            }
+    fun prepare(context: Context, features: Collection<String>, resolveMissing: (Set<String>) -> Unit) {
+        val prepared = prepareHost(context, context.applicationInfo.sourceDir) ?: return
+        val requested = features.filterNot(prepared.memory::containsKey).associateWith(prepared::key)
+        if (requested.isEmpty()) return
+        val loaded = readRemoteBatch(context, requested.values.toList())
+        val missing = linkedSetOf<String>()
+        for ((feature, key) in requested) {
+            val entry = loaded?.get(key)
+            if (entry == null) missing += feature else prepared.memory[feature] = entry
         }
-        return stillMissing
+        if (missing.isNotEmpty()) {
+            withLazyBridge(prepared.apk, batchMisses(requested.values, loaded)) { resolveMissing(missing) }
+        }
     }
 
     /**
@@ -235,11 +240,8 @@ internal object DexFeatureCache {
         feature: String,
         scan: (DexKitBridge) -> Map<String, String>?,
     ): Map<String, String>? {
-        val apk = apkPath?.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile && it.canRead() }
-            ?: return null
-        val key = buildKeyForHost(context, apk, feature)
-
-        memory[key]?.let { cached ->
+        val prepared = prepareHost(context, apkPath) ?: return null
+        prepared.memory[feature]?.let { cached ->
             return cached.bindings.takeIf { cached.state == STATE_READY }
         }
 
@@ -248,15 +250,16 @@ internal object DexFeatureCache {
             return null
         }
 
-        // Provider の永続キャッシュを確認（ヒット時は DexKit を起動しない）
-        val persisted = context?.let { readRemote(it, key) }
+        val apk = prepared.apk
+        val key = prepared.key(feature)
+        val shared = activeBridge.get()?.takeIf { it.apkPath == apk.path }
+        val persisted = if (shared?.batchMisses?.contains(key) == true) null else context?.let { readRemote(it, key) }
         if (persisted != null) {
-            memory[key] = persisted
+            prepared.memory[feature] = persisted
             return persisted.bindings.takeIf { persisted.state == STATE_READY }
         }
 
         val entry = runCatching {
-            val shared = activeBridge.get()?.takeIf { it.apkPath == apk.path }
             val found = if (shared != null) {
                 scan(shared.obtain())
             } else {
@@ -280,7 +283,7 @@ internal object DexFeatureCache {
             HookEntry.log("DEXKIT_FAILED feature=$feature ${error.javaClass.simpleName}: ${error.message}")
         }.getOrNull() ?: return null
 
-        memory[key] = entry
+        prepared.memory[feature] = entry
         context?.let { writeRemote(it, key, entry) }
         return entry.bindings.takeIf { entry.state == STATE_READY }
     }
@@ -298,18 +301,18 @@ internal object DexFeatureCache {
         return decodeBundleEntry(reply)
     }
 
-    private fun readRemoteBatch(context: Context, keys: List<String>): Map<String, CachedEntry> {
+    private fun readRemoteBatch(context: Context, keys: List<String>): Map<String, CachedEntry>? {
         if (keys.isEmpty()) return emptyMap()
         val reply = ConfigProvider.callDexCache(
             context,
             METHOD_READ_BATCH,
             Bundle().apply { putStringArrayList(KEY_CACHE_KEYS, ArrayList(keys)) },
-        ) ?: return emptyMap()
-        val entriesBundle = reply.getBundle(KEY_ENTRIES) ?: return emptyMap()
+        ) ?: return null
+        val entriesBundle = reply.getBundle(KEY_ENTRIES) ?: return null
         val result = linkedMapOf<String, CachedEntry>()
         for (key in keys) {
             val item = entriesBundle.getBundle(key) ?: continue
-            decodeBundleEntry(item)?.let { result[key] = it }
+            result[key] = decodeBundleEntry(item) ?: return null
         }
         return result
     }
