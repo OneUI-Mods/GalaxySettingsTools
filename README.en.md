@@ -39,4 +39,4 @@ When migrating from One UI Home Tweaks, update it to 0.21.279 or later to avoid 
 
 Point `GALAXY_SETTINGS_SIGNING_PROPERTIES` to a signing properties file outside the repository (or ignored by Git) and run `./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintRelease`.
 
-To reduce APK size, release builds use R8 code shrinking and resource shrinking, target only `arm64-v8a`, and include only Japanese, English, Korean, Simplified Chinese, and Traditional Chinese.
+To reduce APK size, release builds use R8 code shrinking and resource shrinking and target only `arm64-v8a`. They include 10 locales covering English, Japanese, Korean, Simplified Chinese (mainland China), Traditional Chinese (Taiwan), Russian, Brazilian Portuguese, Indonesian, Turkish, and Spanish.

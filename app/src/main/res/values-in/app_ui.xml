@@ -1,0 +1,10 @@
+<resources>
+    <string name="material_you_summary">Sesuaikan warna aplikasi dengan wallpaper. Jika opsi ini nonaktif, tema biru bawaan akan digunakan.</string>
+    <string name="material_you_unavailable">Fitur ini tidak didukung di perangkat ini. Aplikasi akan menggunakan tema biru bawaan.</string>
+    <string name="catalog_summary">Lisensi aplikasi dan pustaka sumber terbuka (%1$d)</string>
+    <string name="catalog_app">Aplikasi ini</string>
+    <string name="catalog_libraries">Pustaka sumber terbuka</string>
+    <string name="catalog_search">Cari nama, lisensi, atau ID</string>
+    <string name="catalog_empty">Tidak ada lisensi yang cocok</string>
+    <string name="catalog_copied">Disalin</string>
+</resources>
