@@ -29,6 +29,16 @@ import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.snackbar.Snackbar
 import java.io.IOException
 
+internal data class LicenseEntry(
+    val id: String,
+    val title: String,
+    val license: String,
+    val version: String = "",
+    val project: Boolean = false,
+    val note: String = "",
+    val read: () -> String,
+)
+
 internal object LicenseDocuments {
     fun button(context: Context): MaterialButton =
         MaterialButton(context, null, androidx.appcompat.R.attr.borderlessButtonStyle).apply {
@@ -40,6 +50,31 @@ internal object LicenseDocuments {
     fun show(context: Context) {
         context.startActivity(Intent(context, LicenseDocumentsActivity::class.java))
     }
+
+    fun catalog(packageName: String, appName: String, readAsset: (String) -> String) = listOf(
+        LicenseEntry(packageName, appName, "MIT", project = true) {
+            readAsset("ui-licenses/project.txt")
+        },
+        LicenseEntry("androidx", "AndroidX", "Apache-2.0") { readAsset("ui-licenses/apache.txt") },
+        LicenseEntry("com.google.android.material:material", "Material Components", "Apache-2.0") {
+            readAsset("ui-licenses/apache.txt")
+        },
+        LicenseEntry("org.luckypray:dexkit", "DexKit", "LGPL-3.0 / Apache-2.0", "2.3.1") {
+            readAsset("ui-licenses/dexkit.txt")
+        },
+        LicenseEntry("dev.rikka.ndk.thirdparty:cxx", "LLVM libc++", "Apache-2.0 WITH LLVM-exception", "1.2.0") {
+            readAsset("ui-licenses/libcxx.txt")
+        },
+        LicenseEntry("com.google.flatbuffers:flatbuffers-java", "FlatBuffers", "Apache-2.0", "23.5.26") {
+            readAsset("ui-licenses/apache.txt")
+        },
+        LicenseEntry("org.jetbrains.kotlin:kotlin-stdlib", "Kotlin", "Apache-2.0", "2.5.0") {
+            readAsset("ui-licenses/kotlin.txt")
+        },
+        LicenseEntry("dev.ryuya.xposedkit:xposed-runtime-kit", "xposed-runtime-kit", "MIT", "0.2.2") {
+            readAsset("ui-licenses/project.txt")
+        },
+    )
 }
 
 class LicenseDocumentsActivity : AppCompatActivity() {
@@ -79,7 +114,7 @@ class LicenseDocumentsActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
         query = state?.getString("query").orEmpty()
         val entries = try {
-            catalog()
+            LicenseDocuments.catalog(packageName, getString(R.string.app_name), ::readAsset)
         } catch (_: IOException) {
             emptyList()
         }
@@ -254,24 +289,4 @@ class LicenseDocumentsActivity : AppCompatActivity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun readAsset(path: String) = assets.open(path).bufferedReader().use { it.readText() }
-
-    private data class LicenseEntry(
-        val id: String,
-        val title: String,
-        val license: String,
-        val version: String = "",
-        val project: Boolean = false,
-        val note: String = "",
-        val read: () -> String,
-    )
-
-    private fun catalog() = listOf(
-        LicenseEntry(packageName, getString(R.string.app_name), "MIT", project = true) {
-            readAsset("ui-licenses/project.txt")
-        },
-        LicenseEntry("androidx", "AndroidX", "Apache-2.0") { readAsset("ui-licenses/apache.txt") },
-        LicenseEntry("com.google.android.material:material", "Material Components", "Apache-2.0") {
-            readAsset("ui-licenses/apache.txt")
-        },
-    )
 }
