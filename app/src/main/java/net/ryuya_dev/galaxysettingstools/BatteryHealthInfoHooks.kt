@@ -11,13 +11,15 @@ import java.text.NumberFormat
 import java.util.Locale
 import java.util.WeakHashMap
 import java.util.concurrent.Executor
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import dev.ryuya.xposedkit.snapshotKeys
 import dev.ryuya.xposedkit.snapshotPairs
 import net.ryuya_dev.galaxysettingstools.compat.SettingsDexResolvers
 
 /**
  * 設定 → 端末情報 → バッテリー情報 画面に、バッテリー性能(%)・使用回数・製造日・最初の使用日
- * および ASOC / 推定フル充電容量を表示するフック。
+ * および ASOC、実質バッテリー健康度、実使用・理論フル充電容量を表示するフック。
  */
 internal class BatteryHealthInfoHooks(private val worker: Executor) {
     private val main = Handler(Looper.getMainLooper())
@@ -109,7 +111,7 @@ internal class BatteryHealthInfoHooks(private val worker: Executor) {
         reading = true
         val request = revision
         worker.execute {
-            val latest = readBatterySnapshot(::readIntNode)
+            val latest = readBatterySnapshot(::readNode)
             main.post {
                 if (request != revision || !enabled) return@post
                 reading = false
@@ -186,14 +188,18 @@ internal class BatteryHealthInfoHooks(private val worker: Executor) {
                 api.key.invoke(created, key)
                 api.persistent?.invoke(created, false)
                 api.selectable?.invoke(created, false)
-                api.setOrder?.invoke(created, order)
-                api.add.invoke(screen, created)
             }
+            api.setOrder?.invoke(pref, order)
             api.title.invoke(pref, strings.getText(title))
             api.summary.invoke(pref, summary)
+            if (existing == null) api.add.invoke(screen, pref)
         }
-        upsert(KEY_ASOC, R.string.battery_asoc_title, data.asoc?.let(::formatPercent), 45)
-        upsert(KEY_FULL_CAPACITY, R.string.battery_full_capacity_title, data.capacity?.let { "$it mAh" }, 55)
+        val locale = strings.resources.configuration.locales[0] ?: Locale.getDefault()
+        val summaries = data.formatSummaries(locale, strings::getString)
+        upsert(KEY_ASOC, R.string.battery_asoc_title, summaries.asoc, 45)
+        upsert(KEY_REAL_HEALTH, R.string.battery_real_health_title, summaries.realHealth, 47)
+        upsert(KEY_ACTUAL_FULL_CAPACITY, R.string.battery_actual_full_capacity_title, summaries.actualFullCapacity, 55)
+        upsert(KEY_FULL_CAPACITY, R.string.battery_full_capacity_title, summaries.fullCapacity, 57)
     }
 
     fun setEnabled(value: Boolean) {
@@ -207,7 +213,7 @@ internal class BatteryHealthInfoHooks(private val worker: Executor) {
         }
         val api = preferences ?: return
         for ((screen, original) in screens.snapshotPairs()) {
-            for (key in listOf(KEY_ASOC, KEY_FULL_CAPACITY)) {
+            for (key in listOf(KEY_ASOC, KEY_REAL_HEALTH, KEY_ACTUAL_FULL_CAPACITY, KEY_FULL_CAPACITY)) {
                 runCatching { api.find.invoke(screen, key)?.let { api.remove.invoke(screen, it) } }
             }
             original.restore(
@@ -237,6 +243,8 @@ internal class BatteryHealthInfoHooks(private val worker: Executor) {
         const val DEFAULT_FRAGMENT_CLASS =
             "com.samsung.android.settings.deviceinfo.batteryinfo.SecBatteryInfoFragment"
         const val KEY_ASOC = "galaxysettingstools_battery_asoc"
+        const val KEY_REAL_HEALTH = "galaxysettingstools_battery_real_health"
+        const val KEY_ACTUAL_FULL_CAPACITY = "galaxysettingstools_battery_actual_fullcap"
         const val KEY_FULL_CAPACITY = "galaxysettingstools_battery_fullcap"
         val PREFERRED_ORDERS = listOf(
             "battery_status" to 10, "battery_level" to 20, "battery_life" to 30,
@@ -244,11 +252,8 @@ internal class BatteryHealthInfoHooks(private val worker: Executor) {
             "battery_manufacture_date" to 70, "battery_first_date" to 80, "battery_capacity_typical_desc" to 100,
         )
 
-        fun formatPercent(value: Int): String =
-            NumberFormat.getPercentInstance(Locale.getDefault()).format(value / 100.0)
-
-        fun readIntNode(path: String): Int? = runCatching {
-            File(path).bufferedReader().use { it.readLine()?.trim()?.toIntOrNull() }
+        fun readNode(path: String): String? = runCatching {
+            File(path).bufferedReader().use { it.readText() }
         }.getOrNull()
 
         fun findMethodInHierarchy(
@@ -283,12 +288,117 @@ internal class BatteryOrder(val orderingAsAdded: Boolean?) {
     }
 }
 
-internal data class BatterySnapshot(val asoc: Int?, val health: Int?, val capacity: Int?)
+internal data class BatterySnapshot(
+    val asoc: Int?,
+    val health: Int?,
+    val nominalFullCapacityMah: Int?,
+    val reportedFullCapacityMah: Int? = null,
+    val initialPeakCapacityMah: Int? = null,
+    val capacityMaxPermille: Int? = null,
+    val dailyMinCapacityMah: Int? = null,
+    val dailyMaxCapacityMah: Int? = null,
+)
+
+private const val BATTERY_PATH = "/sys/class/power_supply/battery"
+private val CAPACITY_RANGE = 500..20_000
+private val WHITESPACE = Regex("\\s+")
+private val HEX_TOKEN = Regex("0x[0-9a-fA-F]+")
+
+/** MAX77775 と単位や並びが異なる端末を除くため、独立した FullCapNom の値と照合する。 */
+private fun parseReportedCapacity(raw: String, nominal: Int): Int? {
+    val tokens = raw.trim().split(WHITESPACE, limit = 7)
+    if (tokens.size < 6 || (0..5).any { !HEX_TOKEN.matches(tokens[it]) }) return null
+    fun capacity(index: Int) = tokens[index].substring(2).toIntOrNull(16)?.takeIf { it in CAPACITY_RANGE }
+    val embeddedNominal = capacity(4) ?: return null
+    if (abs(embeddedNominal - nominal) > maxOf(100, nominal * 5 / 100)) return null
+    return capacity(0)
+}
+
+// CISD は外側の波括弧がないため、引用符で囲まれた対象キーと数値だけを取り出す。
+private fun cisdPattern(key: String) = Regex("\"$key\"\\s*:\\s*\"(\\d+)\"")
+private val INITIAL_PEAK = cisdPattern("CAP_MAX")
+private val DAILY_MIN = cisdPattern("CAP_MIN_D")
+private val DAILY_MAX = cisdPattern("CAP_MAX_D")
+
+private fun Regex.capacityIn(raw: String?): Int? =
+    raw?.let { find(it) }?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in CAPACITY_RANGE }
 
 /** 性能の代替値と最大容量表示で同じ ASOC の測定値を共有する。 */
-internal fun readBatterySnapshot(read: (String) -> Int?): BatterySnapshot {
-    val asoc = read("/efs/FactoryApp/asoc")?.takeIf { it in 1..100 }
-    val health = asoc ?: read("/sys/class/power_supply/battery/fg_asoc")?.takeIf { it in 1..150 }?.coerceAtMost(100)
-    val capacity = read("/sys/class/power_supply/battery/fg_fullcapnom")?.takeIf { it in 500..20_000 }
-    return BatterySnapshot(asoc, health, capacity)
+internal fun readBatterySnapshot(read: (String) -> String?): BatterySnapshot {
+    fun node(name: String) = read("$BATTERY_PATH/$name")
+    fun String?.numberIn(range: IntRange) = this?.trim()?.toIntOrNull()?.takeIf { it in range }
+
+    val asoc = read("/efs/FactoryApp/asoc").numberIn(1..100)
+    val health = asoc ?: node("fg_asoc").numberIn(1..150)?.coerceAtMost(100)
+    val nominal = node("fg_fullcapnom").numberIn(CAPACITY_RANGE)
+    val reported = if (nominal != null) node("fg_capacity")?.let { parseReportedCapacity(it, nominal) } else null
+    val daily = node("cisd_data_d_json")
+    val min = DAILY_MIN.capacityIn(daily)
+    val max = DAILY_MAX.capacityIn(daily)
+    val validDaily = min != null && max != null && min <= max
+    return BatterySnapshot(
+        asoc = asoc,
+        health = health,
+        nominalFullCapacityMah = nominal,
+        reportedFullCapacityMah = reported,
+        initialPeakCapacityMah = INITIAL_PEAK.capacityIn(node("cisd_data_json")),
+        capacityMaxPermille = node("batt_capacity_max").numberIn(500..1100),
+        dailyMinCapacityMah = min.takeIf { validDaily },
+        dailyMaxCapacityMah = max.takeIf { validDaily },
+    )
+}
+
+internal data class BatterySummaries(
+    val asoc: String?,
+    val realHealth: String?,
+    val actualFullCapacity: String?,
+    val fullCapacity: String?,
+)
+
+private fun formatPercent(value: Int, locale: Locale = Locale.getDefault()): String =
+    NumberFormat.getPercentInstance(locale).format(value / 100.0)
+
+/** 値を取得できない項目は null にして、前回表示した行も取り除けるようにする。 */
+internal fun BatterySnapshot.formatSummaries(locale: Locale, string: (Int) -> String): BatterySummaries {
+    val integer = NumberFormat.getIntegerInstance(locale)
+    val percent = NumberFormat.getPercentInstance(locale).apply {
+        minimumFractionDigits = 1
+        maximumFractionDigits = 1
+    }
+    fun format(id: Int, vararg args: String) = string(id).format(locale, *args)
+    fun formatPermille(value: Int) = percent.format(value / 1000.0)
+
+    val factor = capacityMaxPermille?.let(::formatPermille)
+    val reported = reportedFullCapacityMah
+    val peak = initialPeakCapacityMah
+    val realHealth = when {
+        reported != null && peak != null -> {
+            val ratio = formatPermille((reported * 1000.0 / peak).roundToInt())
+            val current = integer.format(reported)
+            val initial = integer.format(peak)
+            if (factor != null) {
+                format(R.string.battery_real_health_with_factor, ratio, current, initial, factor)
+            } else {
+                format(R.string.battery_real_health_ratio, ratio, current, initial)
+            }
+        }
+        factor != null -> format(R.string.battery_real_health_factor, factor)
+        else -> null
+    }
+    val actual = reported?.let {
+        val current = integer.format(it)
+        val min = dailyMinCapacityMah
+        val max = dailyMaxCapacityMah
+        when {
+            min == null || max == null -> format(R.string.battery_capacity_mah, current)
+            min == max -> format(R.string.battery_capacity_today, current, integer.format(min))
+            else -> format(R.string.battery_capacity_today_range, current, integer.format(min), integer.format(max))
+        }
+    }
+    return BatterySummaries(
+        asoc = asoc?.let { formatPercent(it, locale) },
+        realHealth = realHealth,
+        actualFullCapacity = actual,
+        fullCapacity = nominalFullCapacityMah?.let { format(R.string.battery_capacity_mah, integer.format(it)) },
+    )
 }
