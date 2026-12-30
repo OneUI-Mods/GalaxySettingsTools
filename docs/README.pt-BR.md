@@ -7,7 +7,7 @@ Um módulo Vector que estende o aplicativo Configurações da Samsung.
 ## Recursos
 
 - **Reprodução de áudio por aplicativo**: adiciona em **Sons e vibração** uma tela para permitir ou silenciar áudio por app usando a lista nativa, com troca entre perfil Pessoal/Trabalho e a ação **Ativar todos os apps**.
-- **Detalhes de saúde da bateria**: exibe saúde da bateria (%), capacidade máxima, contagem de ciclos, data de fabricação, data do primeiro uso e capacidade estimada de carga total em **Sobre o telefone → Informações da bateria**.
+- **Detalhes de saúde da bateria**: exibe saúde da bateria (%), capacidade máxima (ASOC), saúde real da bateria (`FullCapRep` ÷ pico inicial `CAP_MAX` e fator interno `batt_capacity_max`), capacidade real de carga total (`FullCapRep` e faixa do dia), capacidade nominal de carga total (`FullCapNom`), contagem de ciclos, data de fabricação e data do primeiro uso em **Sobre o telefone → Informações da bateria**.
 - **Correção de memória e rolagem em Serviços em execução**: reconcilia os totais de Sistema, Apps/Cache e Livre em **Opções do desenvolvedor → Serviços em execução** com `/proc/meminfo` e o total da lista, corrige o corte inferior da rolagem e oferece atalho direto no app do módulo.
 - **Escalas de animação do desenvolvedor**: ajusta as três escalas de animação em incrementos de `0,01`.
 - **Otimização da lista nativa de Aplicativos**: elimina trabalho redundante ao aplicar filtros e otimiza o cálculo de armazenamento no Android 17+.

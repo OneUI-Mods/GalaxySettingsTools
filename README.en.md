@@ -7,7 +7,7 @@ A Vector module that extends Samsung's Settings app.
 ## Features
 
 - **App audio playback**: Adds a per-app audio playback permission/mute screen under **Sound and vibration**, using the stock app list with Personal/Work profile switching and an **Enable all apps** action to unmute all muted apps at once.
-- **Battery health details**: Displays battery health (%), maximum battery capacity, cycle count, manufacture date, first used date, and estimated full charge capacity in **About phone → Battery information**.
+- **Battery health details**: Displays battery health (%), maximum battery capacity (ASOC), effective battery health (`FullCapRep` ÷ initial peak `CAP_MAX` and internal aging factor `batt_capacity_max`), actual full charge capacity (`FullCapRep` + daily range), nominal full charge capacity (`FullCapNom`), cycle count, manufacture date, and first used date in **About phone → Battery information**.
 - **Running services memory & scroll fix**: Reconciles System, Apps/Cached, and Free memory totals in Developer options → **Running services** against `/proc/meminfo` and the service list totals, dynamically detects bottom scroll clipping so the list scrolls all the way to the bottom, and provides a direct shortcut from the module UI.
 - **Developer animation scales**: Adjusts all three Developer options animation scales in `0.01` steps.
 - **Stock Apps list optimization**: Eliminates redundant work when applying filters in the stock **Apps** list, and also optimizes storage size calculation on Android 17+.

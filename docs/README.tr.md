@@ -7,7 +7,7 @@ Samsung'un Ayarlar uygulamasını genişleten bir Vector modülü.
 ## Özellikler
 
 - **Uygulama bazlı ses oynatma**: **Sesler ve titreşim** altına yerel uygulama listesini kullanan, Kişisel/İş profili geçişli ve **Tüm uygulamaları etkinleştir** düğmeli ses izni/sessize alma ekranı ekler.
-- **Pil sağlığı ayrıntıları**: **Telefon hakkında → Pil bilgileri** altında pil sağlığı (%), maksimum kapasite, döngü sayısı, üretim tarihi, ilk kullanım tarihi ve tahmini tam şarj kapasitesini gösterir.
+- **Pil sağlığı ayrıntıları**: **Telefon hakkında → Pil bilgileri** altında pil sağlığı (%), maksimum kapasite (ASOC), gerçek pil sağlığı (`FullCapRep` ÷ başlangıç tepe değeri `CAP_MAX` ve dahili katsayı `batt_capacity_max`), gerçek tam şarj kapasitesi (`FullCapRep` ve günlük aralık), nominal tam şarj kapasitesi (`FullCapNom`), döngü sayısı, üretim tarihi ve ilk kullanım tarihini gösterir.
 - **Çalışan hizmetler bellek ve kaydırma düzeltmesi**: Geliştirici seçenekleri → **Çalışan hizmetler** ekranındaki Sistem, Uygulamalar/Önbellek ve Boş bellek toplamlarını `/proc/meminfo` ve liste toplamlarıyla uyumlu hale getirir, alt kaydırma kesilmesini düzeltir ve modül arayüzünden doğrudan kısayol sunar.
 - **Geliştirici animasyon ölçekleri**: Üç geliştirici animasyon ölçeğini `0,01` adımlarla ayarlar.
 - **Yerel Uygulamalar listesi optimizasyonu**: Filtre uygulanırken gereksiz işlemleri azaltır; Android 17+ sürümlerinde depolama boyutu hesaplamasını da hızlandırır.

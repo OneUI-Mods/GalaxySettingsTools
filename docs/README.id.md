@@ -7,7 +7,7 @@ Modul Vector yang memperluas aplikasi Setelan bawaan Samsung.
 ## Fitur
 
 - **Pemutaran audio per aplikasi**: menambahkan layar izin/bisukan audio per aplikasi di bawah **Suara dan getar**, memakai daftar aplikasi bawaan dengan perpindahan profil Pribadi/Kerja serta tombol **Aktifkan semua aplikasi**.
-- **Detail kesehatan baterai**: menampilkan kesehatan baterai (%), kapasitas maksimum, jumlah siklus, tanggal produksi, tanggal pertama digunakan, dan perkiraan kapasitas penuh di **Tentang ponsel → Informasi baterai**.
+- **Detail kesehatan baterai**: menampilkan kesehatan baterai (%), kapasitas maksimum (ASOC), kesehatan baterai aktual (`FullCapRep` ÷ puncak awal `CAP_MAX` dan faktor internal `batt_capacity_max`), kapasitas penuh aktual (`FullCapRep` dan rentang harian), kapasitas penuh nominal (`FullCapNom`), jumlah siklus, tanggal produksi, dan tanggal pertama digunakan di **Tentang ponsel → Informasi baterai**.
 - **Perbaikan memori & gulir Layanan berjalan**: menyelaraskan total memori Sistem, Aplikasi/Cache, dan Bebas di **Opsi pengembang → Layanan berjalan** dengan `/proc/meminfo` dan total daftar, memperbaiki pemotongan gulir di bagian bawah, serta menyediakan pintasan langsung dari UI modul.
 - **Skala animasi pengembang**: mengatur ketiga skala animasi Opsi pengembang dengan kelipatan `0,01`.
 - **Optimasi daftar Aplikasi bawaan**: menghilangkan pemrosesan berulang saat menerapkan filter, serta meringankan perhitungan ukuran penyimpanan di Android 17+.
