@@ -50,3 +50,9 @@
 正式版 APK 採用 R8 程式碼與資源縮減、僅納入 `arm64-v8a` ABI 及上述 10 種語言資源以縮減體積。
 
 本應用程式採用 [MIT License](../LICENSE) 釋出。
+
+## 支持開發
+
+如果這個專案對你有幫助，歡迎透過 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的開發工作。
+
+[![支持開發](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

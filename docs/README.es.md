@@ -50,3 +50,9 @@ Apunta `GALAXY_SETTINGS_SIGNING_PROPERTIES` a un archivo de firma fuera del repo
 Las compilaciones de lanzamiento aplican R8 para reducir código y recursos, incluyen solo `arm64-v8a` y los 10 idiomas compatibles indicados arriba.
 
 Distribuido bajo la [MIT License](../LICENSE).
+
+## Apoya el desarrollo
+
+Si este proyecto te resulta útil, puedes apoyar mi trabajo a través de [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoya el desarrollo](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

@@ -50,3 +50,9 @@ Arahkan `GALAXY_SETTINGS_SIGNING_PROPERTIES` ke berkas properti penandatanganan 
 Build rilis memakai R8 untuk menyusutkan kode & sumber daya, hanya menargetkan `arm64-v8a`, dan menyertakan 10 bahasa yang didukung.
 
 Didistribusikan di bawah [MIT License](../LICENSE).
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

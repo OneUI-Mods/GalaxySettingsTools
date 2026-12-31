@@ -50,3 +50,9 @@ Aponte `GALAXY_SETTINGS_SIGNING_PROPERTIES` para um arquivo de assinatura fora d
 Os APKs de lançamento aplicam redução de código e recursos com R8, incluem apenas `arm64-v8a` e os 10 idiomas suportados.
 
 Distribuído sob a [MIT License](../LICENSE).
+
+## Apoie o desenvolvimento
+
+Se este projeto é útil para você, considere apoiar meu trabalho pelo [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoie o desenvolvimento](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

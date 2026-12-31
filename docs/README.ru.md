@@ -50,3 +50,9 @@
 Релизные APK сжимаются с помощью R8, собираются только под `arm64-v8a` и включают только перечисленные выше 10 локалей.
 
 Распространяется под лицензией [MIT License](../LICENSE).
+
+## Поддержать разработку
+
+Если этот проект вам полезен, вы можете поддержать мою работу через [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Поддержать разработку](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

@@ -50,3 +50,9 @@ One UI Home Tweaks에서 전환하는 경우 설정 훅이 분리된 0.21.279 �
 릴리스 APK는 R8 코드·리소스 축소, `arm64-v8a` 전용 ABI, 지원 10개 언어 한정 패키징으로 크기를 줄였습니다.
 
 본 앱은 [MIT License](../LICENSE)로 배포됩니다.
+
+## 개발 후원하기
+
+이 프로젝트가 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/ryuya0124)를 통해 개발을 후원해 주세요.
+
+[![개발 후원하기](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

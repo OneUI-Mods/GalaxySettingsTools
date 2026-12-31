@@ -50,3 +50,9 @@ One UI Home Tweaksから移行する場合は、設定フック分離済みの 0
 リリースAPKは、R8によるコード圧縮とリソース縮小に加え、対応ABIを `arm64-v8a` のみに絞り、収録する言語リソースを上記の10ロケールに限定して軽量化しています。
 
 本体は [MIT License](LICENSE) で公開しています。
+
+## 開発を応援する
+
+このプロジェクトが役に立ったら、[GitHub Sponsors](https://github.com/sponsors/ryuya0124) で開発を応援していただけるとうれしいです。
+
+[![開発を応援する](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
