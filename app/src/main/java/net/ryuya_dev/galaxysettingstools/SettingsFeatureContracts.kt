@@ -168,22 +168,31 @@ internal object SettingsFeatureContracts {
     )
 
     fun cameraCutout(loader: ClassLoader, resolvedTaskClass: String? = null): String {
-        val taskName = resolvedTaskClass?.takeIf { it.isNotEmpty() }
-            ?: "com.samsung.android.settings.display.CameraCutoutFragment\$3"
+        val fragmentName = "com.samsung.android.settings.display.CameraCutoutFragment"
         verify(loader,
-            owner("com.samsung.android.settings.display.CameraCutoutFragment",
+            owner(fragmentName,
                 "mPackageListTemp:Ljava/util/List;",
-            ),
-            owner(taskName,
-                "this\$0:Lcom/samsung/android/settings/display/CameraCutoutFragment;",
-                "loadAppsList()Ljava/util/List;",
-                "onPostExecute(Ljava/lang/Object;)V",
             ),
             owner("androidx.picker.model.AppInfoData"),
             owner("androidx.picker.model.AppData\$ListAppDataBuilder",
                 "build()Landroidx/picker/model/AppInfoData;",
             ),
         )
-        return taskName
+
+        // DexKit の解決結果を優先し、機種によって折りたたみ状態のリスナーになる $3 は最後に試す。
+        val candidates = buildList {
+            if (!resolvedTaskClass.isNullOrEmpty()) add(resolvedTaskClass)
+            add("$fragmentName\$CutoutAppListLoader")
+            add("$fragmentName\$3")
+        }.distinct()
+        return candidates.firstOrNull { name ->
+            runCatching {
+                verify(loader, owner(name,
+                    "this\$0:Lcom/samsung/android/settings/display/CameraCutoutFragment;",
+                    "loadAppsList()Ljava/util/List;",
+                    "onPostExecute(Ljava/lang/Object;)V",
+                ))
+            }.isSuccess
+        } ?: error("No matching camera cutout task: $candidates")
     }
 }
